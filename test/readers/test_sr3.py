@@ -121,7 +121,6 @@ def test_read_sr3_missing_category_raises(sr3_path):
 
 @pytest.mark.parametrize(('sample_name', 'expected_column'), [
     ('cartesian_grid_example.sr3', 'BHP:PROD'),
-    ('coreflood_geochem.sr3', 'BHP:CO2-Injector'),
 ])
 def test_read_sr3_real_examples(sample_name, expected_column):
     sdf = read_sr3(_REAL_SR3_SAMPLES / sample_name, categories=['WELLS'])

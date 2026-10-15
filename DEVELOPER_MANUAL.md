@@ -517,9 +517,8 @@ package.  `schedule_reader.read_data` returns an ordered dict of
 (imported lazily via `_require_h5py`).  Units are resolved from the file's
 `General/UnitsTable` and `General/NameRecordTable`.  `read_sr3` stores
 `meta['sr3']['origin_category']`, which `write_sr3` uses first when classifying
-origins.  Tests: `test/readers/test_sr3.py`; real fixtures with attribution and
-MIT license in `test/_testing_data/sr3_reader/` (read only `categories=['WELLS']`
-for the large coreflood file, the full merge is very slow).
+origins.  Tests: `test/readers/test_sr3.py`; a real fixture with attribution and
+MIT license in `test/_testing_data/sr3_reader/` (read only `categories=['WELLS']`).
 
 ---
 

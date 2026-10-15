@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `read_sr3()` / `write_sr3()`: read and write CMG SR3 (HDF5) files (IMEX, GEM, STARS). Requires `h5py`.
-- Real SR3 examples (`cartesian_grid_example.sr3`, `coreflood_geochem.sr3`) from [nikolai-andrianov/sr3_reader](https://github.com/nikolai-andrianov/sr3_reader) (MIT) under `test/_testing_data/sr3_reader/`, with attribution and license, and the parametrized test `test_read_sr3_real_examples`.
+- Real SR3 example (`cartesian_grid_example.sr3`) from [nikolai-andrianov/sr3_reader](https://github.com/nikolai-andrianov/sr3_reader) (MIT) under `test/_testing_data/sr3_reader/`, with attribution and license, and the parametrized test `test_read_sr3_real_examples`.
 - `read_schedule()` now also reads the forecast keywords `WCONPROD` and `WCONINJE`, in addition to `WCONHIST` and `WCONINJH`.
 - `test/_testing_data/SAMPLE_SCHEDULE.DATA` extended with `TSTEP`, `WCONPROD` and `WCONINJE`; new test `test_read_schedule_repeats_dates_for_time_and_tstep`.
 

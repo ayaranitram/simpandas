@@ -12,8 +12,8 @@ sdf = read_sr3('case.sr3', categories=['WELLS'])   # columns named KEYWORD:ORIGI
 write_sr3(sdf, 'copy.sr3')
 ```
 
-Units come from the file itself. Requires `h5py`. Two real examples from the MIT-licensed
-[sr3_reader](https://github.com/nikolai-andrianov/sr3_reader) project are used as tests.
+Units come from the file itself. Requires `h5py`. A real example from the MIT-licensed
+[sr3_reader](https://github.com/nikolai-andrianov/sr3_reader) project is used as a test.
 
 ### `read_schedule()` fixes
 
