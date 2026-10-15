@@ -1,6 +1,114 @@
-# What's New in SimPandas — April 2026
+# What's New in SimPandas — May 2026
 
-- `read_auto` dispatcher for automatic reader selection.
+## 0.93.0 — CMG SR3 support and schedule reader fixes — October 2026
+
+### CMG SR3 files
+
+```python
+from simpandas import read_sr3
+from simpandas.writers.sr3 import write_sr3
+
+sdf = read_sr3('case.sr3', categories=['WELLS'])   # columns named KEYWORD:ORIGIN
+write_sr3(sdf, 'copy.sr3')
+```
+
+Units come from the file itself. Requires `h5py`. A real example from the MIT-licensed
+[sr3_reader](https://github.com/nikolai-andrianov/sr3_reader) project is used as a test.
+
+### `read_schedule()` fixes
+
+- Every record gets the date in force and keeps it until the next `DATES`, `TIME` or `TSTEP` keyword (previously dates were wrong or `NaT`).
+- `WCONPROD` and `WCONINJE` are read together with `WCONHIST` and `WCONINJH`.
+- Rows are sorted by date; ties keep the keyword order of the deck.
+- Dates follow the Eclipse `DD MMM YYYY [HH:MM:SS.SSSS]` format, and `TIME`/`TSTEP` dates are no longer read day-first. The same strict parser is now used in `schedule_reader` (`START`, `DATES`, `TIME`, `TSTEP`).
+
+---
+
+## 0.91.0 — Public API completeness, reliability fixes, pandas 3.x support — May 2026
+
+This release makes the full writer API accessible from the top-level package, hardens exception handling throughout the codebase, and extends pandas compatibility to 3.x.
+
+### Writers and `SimIndex` now importable from the top level
+
+All 10 writer functions and `SimIndex` can now be imported directly from `simpandas`:
+
+```python
+from simpandas import write_excel, write_csv, write_json, write_hdf5
+from simpandas import write_summary, write_parquet, write_prodml
+from simpandas import write_witsml, write_resqml, write_schedule
+from simpandas import SimIndex
+```
+
+Previously these required importing from sub-modules (`simpandas.writers.excel`, etc.).
+
+### Schedule writer: keyword ranking
+
+When multiple Eclipse history keywords cover the same well (e.g. both `WCONHIST` and `WCONINJH` are present), the writer now automatically selects the highest-ranked keyword and discards the rest, producing a clean, non-duplicate schedule section.
+
+### `resample()` preserves `SimSeries` name
+
+Resampling a named `SimSeries` previously dropped the series name, causing `get_units()` to return `{None: 'unit'}` instead of `{'flow': 'unit'}`:
+
+```python
+s = SimSeries([1.0, 2.0, 3.0], name='flow', units='m3/d',
+              index=pd.date_range('2020-01-01', periods=3, freq='D'))
+r = s.resample('2D').mean()
+print(r.name)            # 'flow'  ← was None before this fix
+print(r.get_units())     # {'flow': 'm3/d'}  ← was {None: 'm3/d'}
+```
+
+### Pandas 3.x compatibility
+
+The pandas version ceiling has been raised from `< 3.0.0` to `< 4.0.0`.  SimPandas is now installable and tested with pandas 2.x; pandas 3.x is permitted by the dependency declaration.
+
+### Reliability: bare `except` clauses replaced
+
+Over 20 bare `except:` clauses across `frame.py`, `series.py`, `basics.py`, `common/stringformat.py`, and `common/daterelated.py` have been replaced with `except Exception:`.  Bare excepts were silently catching `SystemExit` and `KeyboardInterrupt`, making it impossible to interrupt a hung operation with Ctrl-C.
+
+### Test coverage for windowed and set operations
+
+New test file `test/test_window_resample_query.py` adds 31 tests that assert unit-preservation through `rolling`, `expanding`, `ewm`, `resample`, `query`, `eval`, `join`, and `merge`.
+
+---
+
+# Previous Updates — April 2026
+
+## 0.90.8 — Maintenance and dictionary interop — April 2026
+
+This release improves dictionary interop for `SimSeries` and fixes a critical `KeyError` in `SimDataFrame` assignments.
+
+### Reversible `as_dict()` for `SimSeries`
+
+`SimSeries.as_dict()` now returns a dictionary where each value is a `unyts` instance (e.g., `100_psi`).  This makes the dictionary **self-describing** and **reversible** — you can reconstruct the `SimSeries` with all its units intact using the new `from_dict()` classmethod.
+
+```python
+>>> ss = SimSeries([100, 200], index=[0.0, 1.0], units='psi', name='BHP')
+>>> d = ss.as_dict()
+>>> # d is {0.0: 100_psi, 1.0: 200_psi}
+>>> reconstructed = SimSeries.from_dict(d, name='BHP')
+>>> reconstructed.units  # 'psi'
+```
+
+If you prefer a plain dictionary with raw numbers, use `as_dict(data_only=True)`.
+
+### Preserving units on re-assignment
+
+Fixed a `KeyError` that occurred when re-assigning a plain pandas Series, numpy array, or list to an existing `SimDataFrame` column.  The column's existing units are now correctly preserved if the incoming data doesn't carry his own units.
+
+```python
+# Before: this would crash with KeyError or lose units
+sdf['GR'] = sdf['GR'].mask(sdf['GR'] == -999.25, np.nan) 
+
+# After: works correctly and preserves 'gAPI' unit
+```
+
+### Other fixes
+- Removed deprecated `fastpath` parameter from `SimSeries` internal constructor to eliminate `DeprecationWarning` in modern pandas.
+- Added truthiness warning to `SimSeries` docstring regarding ambiguous boolean evaluation (matches pandas behavior).
+
+---
+
+# Previous Updates
 - `ColumnUnits` type and duplicate-column unit fidelity.
 - `read_summary` / `write_summary` now support Eclipse/OPM binary summary format with `OPM`/`ECLIPSE` style output and LGR vector handling.
 

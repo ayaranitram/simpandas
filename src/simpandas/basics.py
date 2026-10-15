@@ -5,8 +5,8 @@ Created on Sun Oct 11 11:14:32 2020
 @author: MartÃ­n Carlos Araya <martinaraya@gmail.com>
 """
 
-__version__ = '0.92.5'
-__release__ = 20260901
+__version__ = '0.93.0'
+__release__ = 20261014
 __all__ = ['SimBasics']
 
 import fnmatch
@@ -3520,6 +3520,11 @@ Copy of input object, shifted.
         from simpandas.writers.summary import write_summary
         return write_summary(self, smspec_path, unsmry_path=unsmry_path,
                              startdat=startdat, dimens=dimens)
+
+    def to_sr3(self, path, **kwargs):
+        """Write to a CMG SR3 file.  See ``writers.sr3.write_sr3``."""
+        from simpandas.writers.sr3 import write_sr3
+        return write_sr3(self, path, **kwargs)
 
     def to_parquet(self, filepath, compression='snappy', **kwargs):
         """Write to Parquet with units metadata.  See ``writers.parquet.write_parquet``."""
