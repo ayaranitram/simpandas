@@ -49,6 +49,7 @@
    - 7.12 [Eclipse Summary I/O](#712-eclipse-summary-io)
    - 7.13 [CMG SR3](#713-cmg-sr3)
    - 7.14 [Eclipse Schedule Reader](#714-eclipse-schedule-reader)
+   - 7.15 [Eclipse Text Formats: RSM, VOL, and OBSH](#715-eclipse-text-formats-rsm-vol-and-obsh)
 8. [Column-Name Conventions](#8-column-name-conventions)
    - 8.1 [Name Separator](#81-name-separator)
    - 8.2 [Intersection Character](#82-intersection-character)
@@ -1114,6 +1115,31 @@ sdf = read_schedule('CASE.DATA', units='METRIC')
 - Rows are sorted by date (stable: the deck order is kept within a date) and the
   index is reset.
 
+### 7.15 Eclipse Text Formats: RSM, VOL, and OBSH
+
+SimPandas reads and writes Eclipse report-summary (`.RSM`), volume (`.VOL`),
+and observation-history (`.OBSH`) text files. `read_auto` dispatches all three
+extensions automatically.
+
+```python
+from simpandas import read_auto, read_rsm, read_vol, read_obsh
+from simpandas import write_rsm, write_vol, write_obsh
+
+rsm = read_rsm('CASE.RSM')      # paginated tables merged on DATE or TIME
+vol = read_vol('WELL.VOL')      # date index, columns such as GAS:WELL-A
+obsh = read_obsh('CASE.OBSH')   # date index, columns such as OIL_PRODUCTION_CUML:WELL-A
+
+rsm.to_rsm('copy.RSM')
+vol.to_vol('copy.VOL')
+obsh.to_obsh('copy.OBSH')
+```
+
+`.RSM` units are taken from the report's units row. `.VOL` and `.OBSH` files
+do not provide unambiguous per-column unit strings, so their readers preserve
+the file-level directives/unit system in `sdf.meta` rather than guessing units.
+`write_vol` writes one well name per file; `write_obsh` expects columns named
+`VARIABLE:WELL` (or an explicit `well_name=` for single-well columns).
+
 ---
 
 ## 8. Column-Name Conventions
@@ -1564,6 +1590,9 @@ pip install h5py      # for HDF5 and RESQML
 | `read_summary` | function | Read Eclipse binary summary |
 | `read_vdb` | function | Read VIP/Nexus VDB plot data |
 | `read_sr3` | function | Read CMG SR3 time-series data |
+| `read_rsm` | function | Read Eclipse report-summary text |
+| `read_vol` | function | Read Eclipse volume text |
+| `read_obsh` | function | Read Eclipse observation-history text |
 | `read_schedule` | function | Read Eclipse `WCONHIST`/`WCONINJH`/`WCONPROD`/`WCONINJE` |
 | `read_parquet` | function | Read Parquet with unit metadata |
 | `read_prodml` | function | Read PRODML XML |
@@ -1586,6 +1615,9 @@ pip install h5py      # for HDF5 and RESQML
 | `resqml` | `write_resqml` | Write to RESQML EPC |
 | `schedule` | `write_schedule` | Write production-schedule files |
 | `sr3` | `write_sr3` | Write CMG SR3 files |
+| `rsm` | `write_rsm` | Write Eclipse report-summary text |
+| `vol` | `write_vol` | Write Eclipse volume text |
+| `obsh` | `write_obsh` | Write Eclipse observation-history text |
 
 ### Common utilities (`simpandas.common`)
 

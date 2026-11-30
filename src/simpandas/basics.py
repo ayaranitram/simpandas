@@ -3526,6 +3526,21 @@ Copy of input object, shifted.
         from simpandas.writers.sr3 import write_sr3
         return write_sr3(self, path, **kwargs)
 
+    def to_rsm(self, path, **kwargs):
+        """Write to an Eclipse-style RSM file."""
+        from simpandas.writers.rsm import write_rsm
+        return write_rsm(self, path, **kwargs)
+
+    def to_vol(self, path, **kwargs):
+        """Write to an Eclipse VOL file."""
+        from simpandas.writers.vol import write_vol
+        return write_vol(self, path, **kwargs)
+
+    def to_obsh(self, path, **kwargs):
+        """Write to an Eclipse OBSH file."""
+        from simpandas.writers.obsh import write_obsh
+        return write_obsh(self, path, **kwargs)
+
     def to_parquet(self, filepath, compression='snappy', **kwargs):
         """Write to Parquet with units metadata.  See ``writers.parquet.write_parquet``."""
         from simpandas.writers.parquet import write_parquet

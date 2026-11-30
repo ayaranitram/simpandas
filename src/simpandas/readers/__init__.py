@@ -5,8 +5,8 @@ Created on Wed Aug  3 20:24:36 2022
 @author: Martín Carlos Araya <martinaraya@gmail.com>
 """
 
-__version__ = '0.1.6'
-__release__ = 20260503
+__version__ = '0.94.0'
+__release__ = 20261130
 
 from simpandas.readers.xlsx import read_excel
 from simpandas.readers.csv import read_csv
@@ -20,6 +20,9 @@ from simpandas.readers.witsml import read_witsml
 from simpandas.readers.resqml import read_resqml
 from simpandas.readers.schedule import read_schedule
 from simpandas.readers.sr3 import read_sr3
+from simpandas.readers.rsm import read_rsm
+from simpandas.readers.vol import read_vol
+from simpandas.readers.obsh import read_obsh
 
 
 def read_auto(path, **kwargs):
@@ -33,6 +36,9 @@ def read_auto(path, **kwargs):
     .json                       →  read_json
     .h5, .hdf5, .he5            →  read_hdf5
     .smspec, .unsmry            →  read_summary
+    .rsm                        →  read_rsm
+    .vol                        →  read_vol
+    .obsh                       →  read_obsh
     .sr3                        →  read_sr3
     .data                       →  read_schedule
     .vdb  (file or folder)      →  read_vdb
@@ -90,6 +96,9 @@ def read_auto(path, **kwargs):
             'smspec': read_summary,
             'unsmry': read_summary,
             'sr3': read_sr3,
+            'rsm': read_rsm,
+            'vol': read_vol,
+            'obsh': read_obsh,
             'vdb': read_vdb,
             'parquet': read_parquet,
             'schedule': read_schedule,
@@ -120,6 +129,9 @@ def read_auto(path, **kwargs):
         '.he5':   read_hdf5,
         '.smspec': read_summary,
         '.unsmry': read_summary,
+        '.rsm':    read_rsm,
+        '.vol':    read_vol,
+        '.obsh':   read_obsh,
         '.sr3':    read_sr3,
         '.parquet': read_parquet,
         '.data': read_schedule,
