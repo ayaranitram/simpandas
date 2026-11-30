@@ -18,6 +18,7 @@ It is powered by other packages, like <a href="https://numpy.org/">**NumPy**</a>
 - **Eclipse/OPM summary round-trip:** Read/write `.SMSPEC` + `.UNSMRY` files with `to_summary` / `read_summary` and optional `OPM` or `ECLIPSE` naming style
 - **Schedule import:** Read `WCONHIST`, `WCONINJH`, `WCONPROD` and `WCONINJE` Eclipse schedule records with inferred FIELD or METRIC units; each row carries the date set by `START`/`DATES`/`TIME`/`TSTEP`
 - **CMG SR3 support:** Read/write CMG `.sr3` files (IMEX, GEM, STARS) with `read_sr3` / `write_sr3` (requires `h5py`)
+- **Eclipse text formats:** Read/write `.RSM`, `.VOL`, and `.OBSH` reports with `read_rsm` / `write_rsm`, `read_vol` / `write_vol`, and `read_obsh` / `write_obsh`
 
 ## Installation
 
