@@ -5,6 +5,41 @@ All notable changes to the simpandas project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+#### Units in calculations
+- `SimDataFrame` operators with a unit value (`df + units(1, 'ft')`) or with a `SimSeries` convert the operand to the units of each column, combine the units of products and divisions, and raise when the units are not compatible, as `SimSeries` does. Previously the units were ignored.
+- Products and divisions such as `m * ft2` convert the second operand to `m2`. The conversion factor was not raised to the power of the unit.
+- `**` with a number raises the units to that power (`m ** 2` is `m2`).
+- Reflected operators (`5 + df`, `5 * df`) no longer modify the object, which inverted later subtractions and divisions. `number // series` follows pandas (floor, NaN allowed).
+- Aggregations along the rows (`axis=1`) and `diff(axis=1)` convert the columns to common units, and warn if the units are not compatible. They also work on a `SimDataFrame` with a single column.
+- `var()` has squared units on both axes and when grouped, resampled or rolling. `count`, `nunique`, `rank`, `skew` and `kurt` have no units. Aggregations keep the units of each column.
+- `eq0`, `eq1`, ... `lt6`, and `SimSeries.gt(2)` and similar methods with plain numbers, work.
+- Volume and mass are not converted into each other by operators (with versions of `unyts` that support `use_density`). Use `.to()` to convert them with the density.
+
+#### Tables
+- `concat` converts each column to the units of the column with the same name, and keeps the right units if the columns are not the same in all the objects.
+- `merge` and `join` keep the units of both sides, and convert the keys to the same units. `SimSeries.merge` uses the argument `how`.
+- `df[['A', 'B']] = x`, `df[mask] = x`, slices and column names that are not text can be assigned.
+- `drop` raises `KeyError` if the label does not exist. It used to remove every row containing the label as part of its name.
+- Filters combined with columns (`df[['A', 'B>15']]`), names patterns (`WOPR*>2`), quoted names, `(A>B)` and products of columns. `filter` raises if the condition or the arguments are not valid.
+- `transpose` twice recovers the units; `melt` honours the arguments of pandas; `squeeze`, `SimSeries.rename`, `round`, `mode`, `diff` and `nunique`; `corrwith` with pandas 2.
+- `integrate`, `representative` and `cumsum` by day, month or year give one value per period; `integrate(method='year')`; `integrate` and `differentiate` for `SimSeries` and for an index without units; `slope` for `SimDataFrame`; `daily(fillna_method='polynomial', order=n)`.
+
+#### Files
+- `read_rsm` applies the multipliers (`*10**3`) and keeps well name and connection number. `write_rsm` writes the units.
+- `read_summary` keeps timesteps shorter than a day and uses the units of `TIME`. `write_summary` raises if two names are the same after cutting them to 8 characters.
+- `read_resqml` only reads the HDF5 file that belongs to the package, and recovers the index. `read_witsml`, `read_json` and `read_hdf5` recover the date index, `write_hdf5` can write it, and `read_parquet` accepts an index without units. `write_excel` writes the units of the index.
+- `read_schedule` does not depend on the `extract_wcon*` functions of `schedule_reader`, which fail with the current versions of pandas.
+
+### Changed
+- `write_schedule` was not able to write a file, it has been rewritten. By default the values of each row apply from its date onwards, as `read_schedule` understands them. Use `dates_first=False` if the rates are averages of the period ending at each date.
+- Operators with a plain number or a unit value keep NaN, as pandas does. `series + series` and `df + df` still fill the missing values of one side: 0 for `+` and `-`, 1 for `*`.
+- `SimSeries.round` returns a `SimSeries`.
+
+---
+
 ## [0.93.0] - 2026-10-15
 
 ### Added

@@ -1,5 +1,7 @@
 """Writer for Eclipse-style report summary files (.RSM)."""
 
+import warnings
+
 import pandas as pd
 
 __version__ = '0.94.0'
@@ -25,6 +27,8 @@ def write_rsm(sdf, path, title=None):
     df = _plain_frame(sdf)
     if isinstance(df.index, pd.DatetimeIndex):
         key_name = 'DATE'
+        if (df.index != df.index.normalize()).any():
+            warnings.warn("RSM files store only the day of the DATE, the time of the day will be lost.")
         index_values = df.index.strftime('%d-%b-%Y').str.upper()
     else:
         key_name = str(df.index.name or 'TIME').upper()
@@ -35,7 +39,9 @@ def write_rsm(sdf, path, title=None):
     separator = getattr(sdf, 'name_separator', ':') or ':'
     try:
         raw_units = sdf.get_units()
-        units = raw_units if isinstance(raw_units, dict) else {}
+        units = raw_units.to_dict() if hasattr(raw_units, 'to_dict') else raw_units
+        if not isinstance(units, dict):
+            units = {df.columns[0]: units} if len(df.columns) == 1 else {}
     except (AttributeError, TypeError):
         units = {}
 

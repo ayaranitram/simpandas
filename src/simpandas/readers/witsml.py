@@ -75,6 +75,21 @@ def _text(elem, ns, path, default=''):
 # Log data parsing (v1.4 & v2)
 # ---------------------------------------------------------------------------
 
+def _parse_index(values, index_type=''):
+    """Convert the index of a log to numbers or dates, according to its type."""
+    numbers = pd.to_numeric(values, errors='coerce')
+    is_date = 'date' in index_type.lower()
+    if not is_date and numbers.notna().sum() == values.notna().sum():
+        return numbers
+    dates = pd.to_datetime(values.where(values.isna(), values.astype(str)), errors='coerce', utc=True,
+                           format='ISO8601').dt.tz_localize(None)
+    if dates.notna().sum() == values.notna().sum():
+        return dates
+    if is_date or numbers.notna().sum() == 0:
+        return values  # not possible to convert, keep the original text
+    return numbers
+
+
 def _parse_logs(root, ns):
     """Extract log curves → list of DataFrames + units dicts."""
     frames = []
@@ -88,6 +103,9 @@ def _parse_logs(root, ns):
                         _text(log_elem, ns, 'Name') or
                         log_elem.get('uid', '') or
                         log_elem.get('uuid', ''))
+
+            index_type = (_text(log_elem, ns, 'indexType') or
+                          _text(log_elem, ns, 'IndexType') or '')
 
             # --- v1.4 style: <logCurveInfo> + <logData> ---
             curve_names = []
@@ -151,11 +169,7 @@ def _parse_logs(root, ns):
                         df = pd.DataFrame(padded, columns=curve_names)
                         # First column is typically depth/time index
                         idx_col = curve_names[0]
-                        try:
-                            df[idx_col] = pd.to_numeric(
-                                df[idx_col], errors='coerce')
-                        except Exception:
-                            pass
+                        df[idx_col] = _parse_index(df[idx_col], index_type)
                         df.set_index(idx_col, inplace=True)
                         frames.append(df)
                         all_units.update(curve_units)
@@ -190,11 +204,7 @@ def _parse_logs(root, ns):
                                 padded.append(row[:n_cols])
                             df = pd.DataFrame(padded, columns=curve_names)
                             idx_col = curve_names[0]
-                            try:
-                                df[idx_col] = pd.to_numeric(
-                                    df[idx_col], errors='coerce')
-                            except Exception:
-                                pass
+                            df[idx_col] = _parse_index(df[idx_col], index_type)
                             df.set_index(idx_col, inplace=True)
                             frames.append(df)
                             all_units.update(curve_units)
@@ -385,10 +395,10 @@ def read_witsml(filepath,
     else:
         combined = pd.concat(frames, axis=0, sort=True)
 
-    index_units = ''
+    index_units = None
     idx_name = combined.index.name or ''
     if idx_name in all_units:
-        index_units = all_units.pop(idx_name)
+        index_units = all_units.pop(idx_name) or None
 
     return SimDataFrame(data=combined,
                         units=all_units,

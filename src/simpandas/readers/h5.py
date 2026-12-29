@@ -88,6 +88,11 @@ def read_hdf5(filepath,
             if raw_idx.dtype.kind in ('S', 'O'):
                 raw_idx = [v.decode() if isinstance(v, bytes) else str(v)
                            for v in raw_idx]
+            index_type = grp.attrs.get('index_type', '')
+            if isinstance(index_type, bytes):
+                index_type = index_type.decode()
+            if index_type:
+                raw_idx = raw_idx.astype(index_type)
             index = pd.Index(raw_idx)
         else:
             index = None

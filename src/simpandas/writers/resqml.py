@@ -126,7 +126,18 @@ def write_resqml(sdf, filepath):
                 grp.create_dataset(str(col), data=vals.astype(np.float64))
             else:
                 # store as string
-                grp.create_dataset(str(col), data=vals.astype(str))
+                grp.create_dataset(str(col), data=np.array([str(v) for v in vals], dtype=h5py.string_dtype()))
+        # RESQML only has time series, any other index is stored as an additional dataset
+        own = hf.create_group('SimPandas')
+        if not has_time_index and not isinstance(df.index, pd.RangeIndex):
+            if df.index.dtype.kind in 'iuf':
+                own.create_dataset('index', data=df.index.to_numpy())
+            else:
+                own.create_dataset('index', data=np.array([str(v) for v in df.index], dtype=h5py.string_dtype()))
+        if df.index.name is not None:
+            own.attrs['index_name'] = str(df.index.name)
+        if type(getattr(sdf, 'index_units', None)) is str:
+            own.attrs['index_units'] = sdf.index_units
 
     # ---- build XML parts ----
     # TimeSeries
@@ -154,7 +165,7 @@ def write_resqml(sdf, filepath):
     prop_parts = []
     for col in df.columns:
         prop_uuid = _new_uuid()
-        uom = col_units.get(col, 'Euc')  # Euc = dimensionless in Energistics
+        uom = col_units.get(col) or 'Euc'  # Euc = dimensionless in Energistics
 
         root = ET.Element('ContinuousProperty', {
             'xmlns': _NS_RESQML,

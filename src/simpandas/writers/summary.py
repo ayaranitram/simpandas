@@ -14,6 +14,7 @@ __release__ = 20260420
 __all__ = ['write_summary']
 
 import struct
+import warnings
 import re
 import numpy as np
 
@@ -370,6 +371,25 @@ def write_summary(sdf, smspec_path, unsmry_path=None, startdat=None,
             wgnames_enc.append(':+:+:+:+')
         else:
             wgnames_enc.append(wg)
+
+    # names and units are stored in 8 characters
+    long_names = sorted({name for name in keywords + wgnames + lgrs_list if len(name) > 8})
+    if long_names:
+        vectors = list(zip(keywords, wgnames, nums_list, lgrs_list, numlx_list, numly_list, numlz_list))
+        stored = {}
+        for vector in vectors:
+            short = tuple(each[:8] if isinstance(each, str) else each for each in vector)
+            if stored.setdefault(short, vector) != vector:
+                raise ValueError(
+                    "Names are limited to 8 characters in summary files, and these vectors would have the same name: "
+                    + sep.join(str(each) for each in stored[short][:2]) + " and "
+                    + sep.join(str(each) for each in vector[:2]) + ". Please rename the columns.")
+        warnings.warn("Names are limited to 8 characters in summary files, these will be cut: "
+                      + ', '.join(long_names))
+    long_units = sorted({str(unit) for unit in units_out if unit and len(str(unit)) > 8})
+    if long_units:
+        warnings.warn("Units are limited to 8 characters in summary files, these will be cut: "
+                      + ', '.join(long_units))
 
     # ---- Write SMSPEC ---------------------------------------------------
     with open(smspec_path, 'wb') as fh:

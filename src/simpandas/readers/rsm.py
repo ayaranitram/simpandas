@@ -15,6 +15,7 @@ __release__ = 20261130
 __all__ = ['read_rsm']
 
 _CELL_RE = re.compile(r'\S+')
+_MULTIPLIER_RE = re.compile(r'^\*?\s*10\s*\*\*\s*([+-]?\d+)$')
 
 
 def _layout(line):
@@ -91,12 +92,27 @@ def _unique_names(names):
     return result
 
 
+def _multipliers(rows, count):
+    """Take the rows of multipliers, like ``*10**3``, out of ``rows`` and return the factor of each column."""
+    factors = [1.0] * count
+    others = []
+    for row in rows:
+        cells = [_MULTIPLIER_RE.match(value.strip()) for value in row]
+        if any(cells) and all(cell or not value.strip() for cell, value in zip(cells, row)):
+            for i, cell in enumerate(cells):
+                if cell:
+                    factors[i] *= 10.0 ** int(cell.group(1))
+        else:
+            others.append(row)
+    return factors, others
+
+
 def _prepare_section(section, separator):
     names = section['names']
     key_index = section['key_index']
     continuations = section['continuations']
     units_row = continuations[0] if continuations else []
-    entity_rows = continuations[1:] if len(continuations) > 1 else []
+    section['factors'], entity_rows = _multipliers(continuations[1:], len(names))
 
     columns = []
     units = {}
@@ -106,11 +122,8 @@ def _prepare_section(section, separator):
         if i == key_index:
             index_unit = unit or None
             continue
-        entity = next(
-            (row[i].strip() for row in reversed(entity_rows)
-             if i < len(row) and row[i].strip()),
-            '',
-        )
+        # the well or group name, and the number of the region, connection or block
+        entity = separator.join(row[i].strip() for row in entity_rows if i < len(row) and row[i].strip())
         column = '{}{}{}'.format(name, separator, entity) if entity else name
         columns.append(column)
         if unit:
@@ -142,13 +155,13 @@ def _append_record(section, values):
         time_value = _parse_number(key_value)
         if pd.isna(time_value):
             raise ValueError("Invalid time value in RSM data section: {!r}.".format(key_value))
-        section['index_values'].append(time_value)
+        section['index_values'].append(time_value * section['factors'][section['key_index']])
 
     data_index = 0
     for i, value in enumerate(values):
         if i == section['key_index']:
             continue
-        section['data_arrays'][data_index].append(_parse_number(value))
+        section['data_arrays'][data_index].append(_parse_number(value) * section['factors'][i])
         data_index += 1
 
 
@@ -206,7 +219,10 @@ def read_rsm(path,
             names, starts = _layout(line)
             key_indexes = [i for i, name in enumerate(names)
                            if name.upper() in ('DATE', 'TIME')]
-            if key_indexes and len(names) > 1:
+            # the first row after the names contains the units, which could be 'date'
+            is_units_row = (current is not None and current['index_values'] is None and
+                            len(current['continuations']) == 0)
+            if key_indexes and len(names) > 1 and not is_units_row:
                 finish()
                 key_index = next(
                     (i for i in key_indexes if names[i].upper() == 'DATE'),
@@ -229,7 +245,10 @@ def read_rsm(path,
                 if current['index_values'] is None:
                     _prepare_section(current, separator)
                 _append_record(current, values)
-            elif current['index_values'] is None and any(value.strip() for value in values):
+            elif current['index_values'] is None and (
+                    any(value.strip() for value in values) or
+                    # in tab delimited files, an empty row of units means there are no units
+                    (is_units_row and current['starts'] is None and '\t' in line)):
                 current['continuations'].append(values)
 
     finish()

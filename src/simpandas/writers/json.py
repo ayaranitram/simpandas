@@ -6,7 +6,22 @@ JSON writer with units support for SimPandas.
 __version__ = '0.1.0'
 __release__ = 20260418
 
+from pandas import NaT
+
 __all__ = ['write_json']
+
+
+def _index_to_json(index):
+    """Return the name, type and values of the index. The keys of JSON objects are always text."""
+    if index.dtype.kind == 'M':
+        index_type, values = 'datetime', [None if each is NaT else each.isoformat() for each in index]
+    elif index.dtype.kind == 'm':
+        index_type, values = 'timedelta', [None if each is NaT else each.isoformat() for each in index]
+    elif index.dtype.kind in 'iufb':
+        index_type, values = 'number', index.tolist()
+    else:
+        index_type, values = 'text', [str(each) for each in index]
+    return {'name': None if index.name is None else str(index.name), 'type': index_type, 'values': values}
 
 
 def write_json(sdf, path_or_buf=None, **kwargs):
@@ -18,7 +33,8 @@ def write_json(sdf, path_or_buf=None, **kwargs):
         {
             "data": { ... },
             "units": { ... },
-            "index_units": "..."
+            "index_units": "...",
+            "index": {"name": "...", "type": "...", "values": [...]}
         }
 
     Files produced by this function are automatically detected by
@@ -83,6 +99,8 @@ def write_json(sdf, path_or_buf=None, **kwargs):
         'units': units,
         'index_units': index_units_val,
     }
+    if not isinstance(data_obj.index, pd.MultiIndex):
+        payload['index'] = _index_to_json(data_obj.index)
 
     if path_or_buf is not None:
         with open(path_or_buf, 'w') as f:

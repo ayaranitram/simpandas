@@ -83,5 +83,4 @@ class TestParquetRoundTrip:
 
         write_parquet(sample_sdf, parquet_path)
         result = read_parquet(parquet_path, units={'pressure': 'bar'})
-        u = result.units if isinstance(result.units, dict) else {}
-        assert u.get('pressure') == 'bar'
+        assert result.units['pressure'] == 'bar'

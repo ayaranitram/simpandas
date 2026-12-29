@@ -19,6 +19,9 @@ import logging
 import os
 import xml.etree.ElementTree as ET
 import zipfile
+from contextlib import contextmanager
+from io import BytesIO
+from urllib.parse import unquote
 from collections import OrderedDict
 
 import numpy as np
@@ -171,42 +174,82 @@ def _read_hdf5_dataset(epc_dir, zf, hdf_ref, namespaces):
     if path_in_hdf is None:
         return None
 
-    # Look for HDF5 files: first in EPC zip, then on disk
-    h5_candidates = [n for n in zf.namelist() if n.endswith('.h5') or n.endswith('.hdf5')]
-    if h5_candidates:
-        # extract to temp and read
-        import tempfile
-        tmp = tempfile.mkdtemp()
-        extracted = zf.extract(h5_candidates[0], tmp)
-        try:
-            with h5py.File(extracted, 'r') as hf:
-                if path_in_hdf in hf:
-                    return np.array(hf[path_in_hdf])
-        finally:
-            try:
-                os.remove(extracted)
-                os.rmdir(tmp)
-            except OSError:
-                pass
-
-    # try on-disk HDF5 files
-    if hdf_filename:
-        disk_path = os.path.join(epc_dir, hdf_filename)
-        if os.path.isfile(disk_path):
-            with h5py.File(disk_path, 'r') as hf:
-                if path_in_hdf in hf:
-                    return np.array(hf[path_in_hdf])
-
-    # search for any .h5 file alongside the EPC
-    for fname in os.listdir(epc_dir):
-        if fname.endswith('.h5') or fname.endswith('.hdf5'):
-            disk_path = os.path.join(epc_dir, fname)
-            with h5py.File(disk_path, 'r') as hf:
-                if path_in_hdf in hf:
-                    return np.array(hf[path_in_hdf])
+    with _open_hdf5(epc_dir, zf, hdf_filename) as hf:
+        if path_in_hdf in hf:
+            values = np.array(hf[path_in_hdf])
+            if values.dtype.kind in 'SO':
+                values = np.array([v.decode() if isinstance(v, bytes) else v for v in values], dtype=object)
+            return values
 
     logging.warning("Could not resolve HDF5 dataset: %s", path_in_hdf)
     return None
+
+
+def _related_hdf5_names(zf):
+    """Return the names of the HDF5 files declared in the relationships of the EPC package."""
+    names = []
+    for part in zf.namelist():
+        if not part.endswith('.rels'):
+            continue
+        try:
+            root = ET.fromstring(zf.read(part))
+        except ET.ParseError:
+            continue
+        for relationship in root:
+            target = relationship.attrib.get('Target', '')
+            if target.lower().endswith(('.h5', '.hdf5')) and target not in names:
+                names.append(target)
+    return names
+
+
+@contextmanager
+def _open_hdf5(epc_dir, zf, hdf_filename=None):
+    """
+    Open the HDF5 file that belongs to the EPC package.
+
+    The file is the one named in the reference or in the relationships of the
+    package, or the one having the same name as the package. It could be
+    inside the package or in the same directory. The files of other packages
+    in the same directory are never used.
+    """
+    import h5py
+
+    stem = os.path.splitext(os.path.basename(zf.filename))[0]
+    names = [hdf_filename] if hdf_filename and hdf_filename.lower().endswith(('.h5', '.hdf5')) else []
+    names += _related_hdf5_names(zf)
+    names += [stem + '.h5', stem + '.hdf5']
+    embedded = [n for n in zf.namelist() if n.lower().endswith(('.h5', '.hdf5'))]
+
+    base_names = [name.replace('\\', '/').split('/')[-1] for name in names]
+    inside = next((n for name in base_names for n in embedded if n.split('/')[-1] == name),
+                  embedded[0] if len(embedded) == 1 else None)
+    if inside is not None:
+        with h5py.File(BytesIO(zf.read(inside)), 'r') as hf:
+            yield hf
+        return
+    for name in names + base_names:
+        disk_path = os.path.join(epc_dir, unquote(name))
+        if os.path.isfile(disk_path):
+            with h5py.File(disk_path, 'r') as hf:
+                yield hf
+            return
+    raise FileNotFoundError("The HDF5 file of the RESQML package was not found next to it: "
+                            + ' or '.join(dict.fromkeys(base_names)))
+
+
+def _read_own_index(epc_dir, zf):
+    """Return the values, name and units of the index as stored by ``write_resqml``."""
+    try:
+        with _open_hdf5(epc_dir, zf) as hf:
+            if 'SimPandas' not in hf:
+                return None, None, None
+            own = hf['SimPandas']
+            values = own['index'][()] if 'index' in own else None
+            if values is not None and values.dtype.kind in 'SO':
+                values = [v.decode() if isinstance(v, bytes) else str(v) for v in values]
+            return values, own.attrs.get('index_name', None), own.attrs.get('index_units', None)
+    except (FileNotFoundError, ImportError):
+        return None, None, None
 
 
 def _parse_time_series(objects, namespaces):
@@ -234,7 +277,7 @@ def _parse_time_series(objects, namespaces):
                         except (ValueError, TypeError):
                             pass
             if times:
-                result[uuid] = sorted(times)
+                result[uuid] = times  # in the same order as the values
     return result
 
 
@@ -320,6 +363,9 @@ def _parse_properties(objects, epc_dir, zf, namespaces, time_series_map):
             if ts_el is None:
                 ts_el = _find_ns(root, 'TimeSeries', ns_all)
             if ts_el is not None:
+                nested = _find_ns(ts_el, 'TimeSeries', ns_all)
+                if nested is not None:  # TimeIndex contains the reference to the TimeSeries
+                    ts_el = nested
                 uuid_el = _find_ns(ts_el, 'UUID', ns_all)
                 if uuid_el is None:
                     uuid_el = _find_ns(ts_el, 'uuid', ns_all)
@@ -424,14 +470,17 @@ def read_resqml(filepath,
                     vals = padded
             data[col_name] = vals
             if p['uom']:
-                col_units[col_name] = p['uom']
+                col_units[col_name] = None if p['uom'] == 'Euc' else p['uom']
 
+        own_index, index_name, own_index_units = _read_own_index(epc_dir, zf)
         if time_index is not None:
             index = pd.DatetimeIndex(time_index)
         else:
             # no time axis – use simple integer index
             max_len = max(len(v) for v in data.values()) if data else 0
-            index = pd.RangeIndex(max_len)
+            index = pd.Index(own_index) if own_index is not None and len(own_index) == max_len else \
+                pd.RangeIndex(max_len)
+        index.name = index_name
 
         df = pd.DataFrame(data, index=index)
 
@@ -442,7 +491,7 @@ def read_resqml(filepath,
             elif isinstance(units, str):
                 col_units = {c: units for c in df.columns}
 
-        idx_units = indexUnits or ''
+        idx_units = indexUnits or own_index_units
 
         return SimDataFrame(
             data=df,

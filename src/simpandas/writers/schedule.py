@@ -5,298 +5,292 @@ Created on Wed Sep 21 11:08:06 2022
 @author: Martín Carlos Araya <martinaraya@gmail.com>
 """
 
-__version__ = '0.1.3'
-__release__ = 20260503
+__version__ = '0.2.0'
+__release__ = 20261229
 __all__ = ['write_schedule']
 
-from ..errors import OverwrittingError
-from ..common.compat import concat_compat
 import os
+import re
+from collections import OrderedDict
+
 import numpy as np
 import pandas as pd
-from pandas import DataFrame
 
-def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None):
+from ..common.lazy_unyts import convert_for_SimPandas as _converter
+from ..common.unit_operations import compatible as _compatible, is_unitless as _is_unitless
+from ..errors import OverwrittingError
+
+_MONTHS = ('JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC')
+
+# units of each kind of quantity in the simulator units systems
+_SYSTEMS = {
+    'FIELD': {'liquid': 'stb/day', 'gas': 'Mscf/day', 'reservoir': 'rb/day', 'pressure': 'psia', 'time': 'days'},
+    'METRIC': {'liquid': 'sm3/day', 'gas': 'sm3/day', 'reservoir': 'rm3/day', 'pressure': 'barsa', 'time': 'days'},
+    'LAB': {'liquid': 'scc/hr', 'gas': 'scc/hr', 'reservoir': 'rcc/hr', 'pressure': 'atma', 'time': 'hours'},
+    'PVT-M': {'liquid': 'sm3/day', 'gas': 'sm3/day', 'reservoir': 'rm3/day', 'pressure': 'atma', 'time': 'days'},
+}
+
+# gas-oil ratio over which a producer is controlled by gas rate: 10 Mscf/stb
+_GOR_CRITERIA = {'FIELD': 10.0, 'METRIC': 1781.0, 'LAB': 1781.0, 'PVT-M': 1781.0}
+
+_KINDS = {'WOPR': 'liquid', 'WWPR': 'liquid', 'WLPR': 'liquid', 'WNPR': 'liquid', 'WNLPR': 'liquid',
+          'WGPR': 'gas', 'WWGPR': 'gas', 'WVPR': 'reservoir',
+          'WOIR': 'liquid', 'WWIR': 'liquid', 'WGIR': 'gas',
+          'WBHP': 'pressure', 'WTHP': 'pressure', 'WVFP': None, 'WALQ': None}
+
+# position of each vector in the record of the keyword, item 1 is the name of the well
+_PRODUCTION = {
+    'WCONHIST': {'WOPR': 4, 'WWPR': 5, 'WGPR': 6, 'WVFP': 7, 'WALQ': 8, 'WTHP': 9, 'WBHP': 10, 'WWGPR': 11,
+                 'WNPR': 12, 'WNLPR': 12},
+    'WCONPROD': {'WOPR': 4, 'WWPR': 5, 'WGPR': 6, 'WLPR': 7, 'WVPR': 8, 'WBHP': 9, 'WTHP': 10, 'WVFP': 11,
+                 'WALQ': 12, 'WWGPR': 13, 'WNPR': 20, 'WNLPR': 20},
+}
+_INJECTION = {
+    'WCONINJH': {'rate': 4, 'WBHP': 5, 'WTHP': 6, 'WVFP': 7},
+    'WCONINJE': {'rate': 5, 'WBHP': 7, 'WTHP': 8, 'WVFP': 9},
+}
+_INJECTED = {'WWIR': 'WATER', 'WGIR': 'GAS', 'WOIR': 'OIL'}
+_PRODUCED = ('WOPR', 'WWPR', 'WGPR', 'WLPR', 'WVPR', 'WWGPR', 'WNPR', 'WNLPR')
+_PRODUCER_MODES = ('ORAT', 'WRAT', 'GRAT', 'LRAT', 'RESV', 'BHP', 'THP', 'GRUP', 'CRAT', 'WGRA', 'NGL', 'NONE')
+_INJECTOR_MODES = ('RATE', 'RESV', 'BHP', 'THP', 'GRUP')
+
+
+def _well_vectors(sdf, units, by_system):
     """
-    export a eclipse style schedule file.
+    Return a dictionary {well: {vector: values}} with the values converted to
+    the units of the simulator. The history vectors keep their final H.
+    """
+    separator = getattr(sdf, 'name_separator', None) or ':'
+    data = sdf.as_pandas()
+    units_list = sdf._units_list()
+    wells = OrderedDict()
+    for i, column in enumerate(data.columns):
+        vector, found, well = str(column).partition(separator)
+        base = vector[:-1] if vector.endswith('H') else vector
+        if not found or not well or base not in _KINDS and vector != 'WCTRL':
+            continue
+        values = data.iloc[:, i]
+        if vector != 'WCTRL':
+            values = values.astype(float)
+            unit = units_list[i]
+            target = units.get(_KINDS[base]) if by_system else \
+                units.get(column, units.get(vector, units.get(base)))
+            if target is not None and not _is_unitless(unit) and unit != target:
+                if not _compatible(unit, target):
+                    raise ValueError(f"The units of '{column}', {unit}, can't be converted to {target}.")
+                values = _converter(values, unit, target, print_conversion_path=False)
+        wells.setdefault(well, OrderedDict())[vector] = np.asarray(values)
+    return wells
+
+
+def _is_nonzero(value):
+    return value is not None and not pd.isna(value) and value != 0
+
+
+def _format(value):
+    if value is None or (not isinstance(value, str) and pd.isna(value)):
+        return None
+    if isinstance(value, str):
+        return value
+    return f'{float(value):.10g}'
+
+
+def _record(well, items):
+    """Write the items, a dictionary {position: value}, replacing the missing ones by defaults."""
+    name = well if re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', well) else f"'{well}'"
+    fields, pending = [name], 0
+    for position in range(2, max(items) + 1):
+        value = _format(items.get(position))
+        if value is None:
+            pending += 1
+            continue
+        if pending:
+            fields.append(f'{pending}*')
+            pending = 0
+        fields.append(value)
+    if pending:
+        fields.append(f'{pending}*')
+    return ' ' + ' '.join(fields) + ' /'
+
+
+def _producer_mode(row, gor_criteria):
+    """Select the rate to control the well: the main fluid, or the pressure if there are no rates."""
+    oil, gas, water = (row.get(name) for name in ('WOPR', 'WGPR', 'WWPR'))
+    if _is_nonzero(oil) and not (_is_nonzero(gas) and gas >= oil * gor_criteria):
+        return 'ORAT'
+    if _is_nonzero(gas):
+        return 'GRAT'
+    if _is_nonzero(water):
+        return 'WRAT'
+    for name, mode in (('WLPR', 'LRAT'), ('WVPR', 'RESV')):
+        if _is_nonzero(row.get(name)):
+            return mode
+    # there are no rates, or all of them are zero
+    for name, mode in (('WOPR', 'ORAT'), ('WGPR', 'GRAT'), ('WWPR', 'WRAT'), ('WLPR', 'LRAT'), ('WVPR', 'RESV'),
+                       ('WBHP', 'BHP'), ('WTHP', 'THP')):
+        if name in row and not pd.isna(row[name]):
+            return mode
+    return 'ORAT'
+
+
+def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, dates_first=True):
+    """
+    Export the well vectors of a SimDataFrame as an Eclipse style schedule file.
+
+    The producers are written to WCONHIST and the injectors to WCONINJH if
+    the SimDataFrame has history vectors (WOPRH, WWIRH, ...), otherwise to
+    WCONPROD and WCONINJE. The columns must be named as summary vectors,
+    like `WOPR:WELL`. Any other column is ignored.
 
     Parameters
     ----------
+    path : str
+        The file to write. It must not exist.
     units : str or dict, optional
-        a string 'FIELD', 'METRIC', LAB or PVT-M will convert the data to the corresponding eclipse simulator units system.
-        a dictionary should contain desired units for all the columns to be converted. The default is None.
+        a string 'FIELD', 'METRIC', 'LAB' or 'PVT-M' will convert the data to the corresponding eclipse simulator units system.
+        a dictionary should contain the desired units for the columns to be converted: {column or vector: units}.
+        Columns without units are written as they are. The default is 'FIELD'.
     ControlMode : str or dict, optional
         a string defining the control mode for the simulation:'ORAT','WRAT','GRAT'
-        a dictionary with pairs of item:ControlModel for each item (well or group).
+        a dictionary with pairs of item:ControlModel for each item (well).
+        By default producers are controlled by the main produced fluid and injectors by rate.
     ShutStop : str, optional
-        a string 'OPEN, 'SHUT' or 'STOP' indicating what to do with the wells when their rate is zero.
-
+        a string 'OPEN, 'SHUT' or 'STOP' indicating what to do with the wells when their rate is zero. The default is 'STOP'.
+    dates_first : bool, optional
+        If True, the values of each row are applied from the date of the row
+        onwards: DATES is written before the wells keywords, this is how
+        `read_schedule` understands the file.
+        If False, the values of each row are applied until the date of the
+        row: the wells keywords are written before DATES. Use it when the
+        rates are the averages of the period ending at each date.
+        The default is True.
 
     Returns
     -------
     None.
     """
+    path = str(path)
     if os.path.isfile(path):
-        raise OverwrittingError("The output file already exists:\n  '"+str(path)+"'")
+        raise OverwrittingError("The output file already exists:\n  '" + path + "'")
 
-    eclipseUnits0 = {'FIELD':{'OPR':'stb/day',  # Oil rate
-                             'WPR':'stb/day',  # Water rate
-                             'GPR':'Mscf/day',  # Gas rate
-                             'LPR':'stb/day',  # Liquid rate
-                             # 'RFR':'rb/day',  # Reservoir fluid volume rate
-                             'BHP':'psia',  # BHP
-                             'THP':'psia',  # THP
-                             # 'WGPR': 'Mscf/day',  # Wet gas production rate
-                             # 'TMR':'lb-M/day',  # Total molar rate
-                             # 'SPR': 'stb/day',  # Steam production rate
-                             },
-                    'METRIC':{'OPR':'sm3/day',  # Oil rate
-                             'WPR':'sm3/day',  # Water rate
-                             'GPR':'sm3/day',  # Gas rate
-                             'LPR':'sm3/day',  # Liquid rate
-                             # 'RFR':'rm3/day',  # Reservoir fluid volume rate
-                             'BHP':'barsa',  # BHP
-                             'THP':'barsa',  # THP
-                             # 'WGPR': 'sm3/day',  # Wet gas production rate
-                             # 'TMR':'kg-M/day',  # Total molar rate
-                             # 'SPR': 'sm3/day',  # Steam production rate
-                             },
-                    'LAB':{'OPR':'scc/hr',  # Oil rate
-                             'WPR':'scc/hr',  # Water rate
-                             'GPR':'scc/hr',  # Gas rate
-                             'LPR':'scc/hr',  # Liquid rate
-                             # 'RFR':'rcc/hr',  # Reservoir fluid volume rate
-                             'BHP':'atma',  # BHP
-                             'THP':'atma',  # THP
-                             # 'WGPR': 'Mscf/day',  # Wet gas production rate
-                             # 'TMR':'lb-M/day',  # Total molar rate
-                             # 'SPR': 'stb/day',  # Steam production rate
-                             },
-                    'PVT-M':{'OPR':'sm3/day',  # Oil rate
-                             'WPR':'sm3/day',  # Water rate
-                             'GPR':'sm3/day',  # Gas rate
-                             'LPR':'sm3/day',  # Liquid rate
-                             # 'RFR':'rm3/day',  # Reservoir fluid volume rate
-                             'BHP':'atma',  # BHP
-                             'THP':'atma',  # THP
-                             # 'WGPR': 'Mscf/day',  # Wet gas production rate
-                             # 'TMR':'lb-M/day',  # Total molar rate
-                             # 'SPR': 'stb/day',  # Steam production rate
-                             }}
-
-    # create dictionary for keyword parameters
-    if units in eclipseUnits0:
-        # eclipseUnits = {}
-        # for each in eclipseUnits0[units]:
-        #     for X in 'FGW':
-        #         for H in ' H':
-        #             eclipseUnits[X+each+H.strip()] = eclipseUnits0[units][each]
-        # del eclipseUnits0
-        # units = eclipseUnits
-        units = { X+each+H.strip():eclipseUnits0[units][each] for each in eclipseUnits0[units] for X in 'FGW' for H in ' H' }
-        del eclipseUnits0
-
-    data = self.to(units).well_status().melt()
-
-    indexName = data.index.name
-    itemName = data.columns[2]
-
-    if indexName is not None and itemName is not None and len(indexName)>0 and len(itemName)>0:
-        data = data.reset_index().sort_values(by=[indexName,itemName,'attribute'],axis=0,ascending=True).set_index(indexName)
+    system = 'FIELD'
+    if isinstance(units, str):
+        if units.upper() not in _SYSTEMS:
+            raise ValueError("`units` must be a dictionary or one of: " + ', '.join(_SYSTEMS))
+        system = units.upper()
+        units = _SYSTEMS[system]
+        by_system = True
     else:
-        data = data.melt().sort_index(axis=0,ascending=True)
+        units = {} if units is None else dict(units)
+        by_system = False
+    ShutStop = 'STOP' if ShutStop is None else str(ShutStop).upper()
+    if ShutStop not in ('OPEN', 'SHUT', 'STOP'):
+        raise ValueError("`ShutStop` must be 'OPEN', 'SHUT' or 'STOP'.")
 
-    out = {'WCONHIST':DataFrame(index=data[itemName].unique(), columns=range(2,13)),
-           'WCONINJH':DataFrame(index=data[itemName].unique(), columns=range(2,13)),
-           'WCONPROD':DataFrame(index=data[itemName].unique(), columns=range(2,21)),
-           'WCONINJE':DataFrame(index=data[itemName].unique(), columns=range(2,16))}
+    sdf = self if hasattr(self, '_units_list') else self.to_simdataframe()
+    index = sdf.as_pandas().index
+    if len(index) == 0 or index.has_duplicates or not index.is_monotonic_increasing:
+        raise ValueError("The index must contain dates or times, sorted and without repetitions.")
+    is_date = isinstance(index, pd.DatetimeIndex)
+    if not is_date:
+        if index.dtype.kind not in 'iuf':
+            raise TypeError("The index must be of dates or numbers.")
+        times = index.to_numpy(dtype=float)
+        time_units = _SYSTEMS[system]['time']
+        if not _is_unitless(sdf.index_units) and _compatible(sdf.index_units, time_units):
+            times = np.asarray(_converter(times, sdf.index_units, time_units, print_conversion_path=False))
 
-    if ShutStop is None:
-        ShutStop = 'STOP'
+    wells = _well_vectors(sdf, units, by_system)
+    if len(wells) == 0:
+        raise ValueError("There are no well vectors, like 'WOPR:WELL', to write.")
 
-    if type(ControlMode) is str:
-        ControlMode = { item:ControlMode for item in data[itemName].unique() }
+    def rows_of(vectors, history):
+        """Select the history or the simulated vectors of a well, and remove the H from the names."""
+        return {(name[:-1] if name.endswith('H') else name): values for name, values in vectors.items()
+                if name == 'WCTRL' or name.endswith('H') == history}
 
-    itemCol = 2
-    valueCol = 0
-    attCol = 1
+    last = {}  # the last keyword and fluid used for each well, for the rows where all the rates are zero
 
-    curtime = ''
-    lastime = None
-    i = 0
+    def well_record(well, vectors, i):
+        best = None
+        for history in (True, False):
+            row = {name: values[i] for name, values in rows_of(vectors, history).items()}
+            count = sum(1 for name, value in row.items() if name != 'WCTRL' and not pd.isna(value))
+            if count > 0 and (best is None or count > best[0]):
+                best = (count, history, row)
+        if best is None:
+            return None
+        _, history, row = best
+        mode = row.pop('WCTRL', None)
+        if mode is None or pd.isna(mode):
+            mode = ControlMode.get(well) if isinstance(ControlMode, dict) else ControlMode
+        mode = mode if mode is None else str(mode).upper()
 
-    GORcriteria = 10
+        injected = {name: row[name] for name in _INJECTED if name in row and not pd.isna(row[name])}
+        produced = any(_is_nonzero(row.get(name)) for name in _PRODUCED)
+        flowing = {name: value for name, value in injected.items() if _is_nonzero(value)}
+        if produced and flowing:
+            raise ValueError(f"The well '{well}' is producing and injecting at {index[i]}.")
+        if len(flowing) > 1:
+            raise ValueError(f"The well '{well}' is injecting more than one fluid at {index[i]}.")
+        if produced or flowing:
+            fluid = None if produced else list(flowing)[0]
+        elif well in last:
+            fluid = last[well]
+        else:  # not started yet, look for the first rate
+            fluid = next((name for k in range(i + 1, len(index)) for name in _INJECTED
+                          if _is_nonzero(rows_of(vectors, history).get(name, [None] * len(index))[k])), None)
+            if fluid is None and injected and not any(name in row for name in _PRODUCED):
+                fluid = list(injected)[0]
+        last[well] = fluid
 
-    outstr = []
+        if fluid is None:
+            keyword = 'WCONHIST' if history else 'WCONPROD'
+            items = {}
+            for name, position in _PRODUCTION[keyword].items():
+                if name in row and not pd.isna(row[name]):
+                    items[position] = row[name]
+            has_rates = any(name in row and not pd.isna(row[name]) for name in _PRODUCED)
+            items[2] = 'OPEN' if produced or not has_rates else ShutStop
+            items[3] = mode if mode in _PRODUCER_MODES else _producer_mode(row, _GOR_CRITERIA[system])
+        else:
+            keyword = 'WCONINJH' if history else 'WCONINJE'
+            positions = _INJECTION[keyword]
+            items = {positions[name]: row[name] for name in ('WBHP', 'WTHP', 'WVFP')
+                     if name in row and not pd.isna(row[name])}
+            items[positions['rate']] = row.get(fluid)
+            items[2] = _INJECTED[fluid]
+            items[3] = 'OPEN' if flowing else ShutStop
+            if keyword == 'WCONINJE':
+                items[4] = mode if mode in _INJECTOR_MODES else 'RATE'
+            elif mode in _INJECTOR_MODES:
+                items[12] = mode
+        vfp = (_PRODUCTION if fluid is None else _INJECTION)[keyword]['WVFP']
+        if vfp in items:  # table numbers are integers
+            items[vfp] = str(int(items[vfp]))
+        return keyword, _record(well, items)
 
-    for i in range(len(data)):
-        curtime = data.iloc[i].name
-        if i == 0:
-            lastime = curtime
+    lines = []
+    previous_time = 0.0
+    for i in range(len(index)):
+        if is_date:
+            date = index[i]
+            text = f"{date.day} '{_MONTHS[date.month - 1]}' {date.year}"
+            if date != date.normalize():
+                text += date.strftime(' %H:%M:%S')
+            step = ['DATES', ' ' + text + ' /', '/', '']
+        else:
+            step = ['TSTEP', f' {times[i] - previous_time:.10g} /', ''] if times[i] > previous_time else []
+            previous_time = times[i]
 
-        if lastime != curtime or i == len(data)-1:
-            # prepare keywords to write
-            out['WCONHIST']['keyword'] = 'WCONHIST'
-            out['WCONINJH']['keyword'] = 'WCONINJH'
-            out['WCONPROD']['keyword'] = 'WCONPROD'
-            out['WCONINJE']['keyword'] = 'WCONINJE'
-            keywords = concat_compat([out['WCONHIST'], out['WCONINJH'], out['WCONPROD'], out['WCONINJE']])
-            keywords = keywords.dropna(axis=0, how='all', subset=range(2,13))
+        keywords = OrderedDict()
+        for well, vectors in wells.items():
+            record = well_record(well, vectors, i)
+            if record is not None:
+                keywords.setdefault(record[0], []).append(record[1])
+        controls = [line for keyword, records in keywords.items() for line in [keyword] + records + ['/', '']]
 
-            prodh = keywords['keyword'] == 'WCONHIST'
-            keywords.loc[prodh,2] = [ 'OPEN' if each else ShutStop for each in (keywords.loc[prodh,4:6].sum(axis=1) > 0) ]
+        lines += step + controls if dates_first else controls + step
 
-            injeh = keywords['keyword'] == 'WCONINJH'
-            keywords.loc[injeh,3] = [ 'OPEN' if each else ShutStop for each in (keywords.loc[injeh,4] > 0) ]
-
-            prodf = keywords['keyword'] == 'WCONPROD'
-            keywords.loc[prodf,2] = [ 'OPEN' if each else ShutStop for each in (keywords.loc[prodf,4:7].sum(axis=1) > 0) ]
-
-            injef = keywords['keyword'] == 'WCONINJE'
-            keywords.loc[injef,3] = [ 'OPEN' if each else ShutStop for each in (keywords.loc[injef,5:6].sum(axis=1) > 0) ]
-
-            if ControlMode is None:
-                notnull = keywords.loc[prodh,[4,6,5]].notna()
-                checkgor = DataFrame({4: keywords.loc[prodh,4].fillna(0) * GORcriteria > keywords.loc[prodh,6].fillna(0) , 5: (keywords.loc[prodh,5].notna()) & ((keywords.loc[prodh,4].isna()) & (keywords.loc[prodh,6].isna())) , 6: keywords.loc[prodh,4].fillna(0) * GORcriteria <= keywords.loc[prodh,6].fillna(0) })
-                keywords.loc[prodh,3] = ((notnull*checkgor).astype(int) * np.array(['ORAT','GRAT','WRAT']).reshape(1,-1)).sum(axis=1)
-            else:
-                keywords.loc[:,3] = [ControlMode[item] for item in keywords.loc[:].index]
-
-# working on how to select from the several keyword lines for each well which is the correct keyword to write
-
-            keywords['ranking'] = keywords.loc[:,4:20].count(axis=1)
-
-            # Use ranking to keep only the best keyword per well
-            keywords_best = (keywords.reset_index()
-                             .sort_values(['index', 'ranking', 'keyword'], axis=0, ascending=[True, False, True])
-                             .groupby('index').first()[['keyword']])
-            best_kw_map = keywords_best['keyword'].to_dict()
-            keywords = keywords[keywords.apply(
-                lambda row: row['keyword'] == best_kw_map.get(row.name, row['keyword']), axis=1)]
-
-            # write keywords
-            for kw in keywords['keyword'].unique():
-                outstr.append(kw)
-                kw_rows = keywords[keywords['keyword'] == kw].reset_index()
-                for j in range(len(kw_rows)):
-                    line = ' ' + ' '.join(map(str, kw_rows.iloc[j].fillna('1*').drop(['keyword', 'ranking']).to_list())) + ' /'
-                    outstr.append(line)
-                outstr.append('/')
-                outstr.append('\n')
-
-            # write lastime
-            if type(lastime) in (int,float):
-                outstr.append('TSTEP')
-                outstr.append(' ' + str(lastime) + ' /')
-                outstr.append('/')
-            else:
-                outstr.append('DATES')
-                outstr.append(' ' + dt.datetime(lastime).strftime("%d %d %Y %H:%M:%S") + ' /')
-                outstr.append('/')
-            outstr.append('\n')
-
-            # reset out (keywords) dictionary
-            out = {'WCONHIST':DataFrame(index=data[itemName].unique(), columns=range(2,13)),
-                   'WCONINJH':DataFrame(index=data[itemName].unique(), columns=range(2,13)),
-                   'WCONPROD':DataFrame(index=data[itemName].unique(), columns=range(2,21)),
-                   'WCONINJE':DataFrame(index=data[itemName].unique(), columns=range(2,16))}
-
-        # read the input table and put the values in the corresponding parameter of the keywords
-        if data.iloc[i,attCol] == 'WSTATUS':  # oil production rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],'Status'] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],'Status'] = data.iloc[i,valueCol]
-            out['WCONPROD'].loc[data.iloc[i,itemCol],'Status'] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],'Status'] = data.iloc[i,valueCol]
-
-        elif data.iloc[i,attCol] == 'WOPRH':  # oil production rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WWPRH':  # water production rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WGPRH':  # gas production rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],6] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WVFPH':  # well VFP table number
-            out['WCONHIST'].loc[data.iloc[i,itemCol],7] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],7] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WALQH':  # Artificial lift quantity
-            out['WCONHIST'].loc[data.iloc[i,itemCol],8] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WTHPH':  # tubing head pressure (THP)
-            out['WCONHIST'].loc[data.iloc[i,itemCol],9] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],6] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WBHPH':  # bottom hole pressure (BHP)
-            out['WCONHIST'].loc[data.iloc[i,itemCol],10] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WWGPRH':  # wet gas production rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],11] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] in ('WNPRH','WNLPRH'):  # NGL rate
-            out['WCONHIST'].loc[data.iloc[i,itemCol],12] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WOIRH':
-            out['WCONINJH'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],2] = 'OIL'
-        elif data.iloc[i,attCol] == 'WWIRH':
-            out['WCONINJH'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],2] = 'WATER'
-        elif data.iloc[i,attCol] == 'WGIRH':
-            out['WCONINJH'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],2] = 'GAS'
-        elif data.iloc[i,attCol] == 'WCTRL':
-            out['WCONHIST'].loc[data.iloc[i,itemCol],3] = data.iloc[i,valueCol]
-            out['WCONINJH'].loc[data.iloc[i,itemCol],12] = data.iloc[i,valueCol]
-            out['WCONPROD'].loc[data.iloc[i,itemCol],3] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-
-        elif data.iloc[i,attCol] == 'WOPR':  # oil production rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],4] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WWPR':  # water production rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WGPR':  # gas production rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],6] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WLPR':  # liquid production rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],7] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WVPR':  # Reservoir fluid volume rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],8] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WALQ':  # Artificial lift quantity
-            out['WCONPROD'].loc[data.iloc[i,itemCol],12] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WVFP':  # well VFP table number (WCONPROD col 11, WCONINJE col 9)
-            out['WCONPROD'].loc[data.iloc[i,itemCol],11] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],9] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WTHP':  # tubing head pressure (THP)
-            out['WCONPROD'].loc[data.iloc[i,itemCol],10] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],8] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WBHP':  # bottom hole pressure (BHP)
-            out['WCONPROD'].loc[data.iloc[i,itemCol],9] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],7] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WWGPR':  # wet gas production rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],13] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] in ('WNPR','WNLPR'):  # NGL rate
-            out['WCONPROD'].loc[data.iloc[i,itemCol],20] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WNPR':  # Total molar rate
-        #     out['WCONPROD'].loc[data.iloc[i,itemCol],14] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WNPR':  # Steam production rate
-        #     out['WCONPROD'].loc[data.iloc[i,itemCol],15] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WNPR':  # Calorific rate
-        #     out['WCONPROD'].loc[data.iloc[i,itemCol],18] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WNPR':  # Linearly combined rate
-        #     out['WCONPROD'].loc[data.iloc[i,itemCol],19] = data.iloc[i,valueCol]
-        elif data.iloc[i,attCol] == 'WOIR':  # Surface flow rate
-            out['WCONINJE'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],2] = 'OIL'
-        elif data.iloc[i,attCol] == 'WWIR':  # Surface flow rate
-            out['WCONINJE'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],2] = 'WATER'
-        elif data.iloc[i,attCol] == 'WGIR':  # Surface flow rate
-            out['WCONINJE'].loc[data.iloc[i,itemCol],5] = data.iloc[i,valueCol]
-            out['WCONINJE'].loc[data.iloc[i,itemCol],2] = 'GAS'
-        # elif data.iloc[i,attCol] == 'WGIR':  # Vaporized oil concentration in the injected gas, or dissolved gas concentration in the injected oil
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],10] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WGIR':  # Thermal: ratio of gas volume to steam volume (C.W.E.) for a STEAM-GAS injector
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],11] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WGIR':  # Surface volume proportion of oil in a multiphase injecto
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],12] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WGIR':  # Surface volume proportion of water in a multiphase injecto
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],13] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WGIR':  # Surface volume proportion of gas in a multiphase injecto
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],14] = data.iloc[i,valueCol]
-        # elif data.iloc[i,attCol] == 'WGIR':  # Ratio of oil volume to steam volume (C.W.E.) for a STEAM-OIL injector (for use with steam-solvent injection).
-        #     out['WCONINJE'].loc[data.iloc[i,itemCol],15] = data.iloc[i,valueCol]
-
-        lastime = curtime
+    with open(path, 'x', encoding='utf-8') as file:
+        file.write('\n'.join(lines).rstrip('\n') + '\n')

@@ -69,6 +69,14 @@ def read_json(path_or_buf,
 
     if isinstance(raw, dict) and 'data' in raw and 'units' in raw:
         df = pd.DataFrame(raw['data'])
+        index = raw.get('index', None)
+        if isinstance(index, dict) and len(index.get('values', ())) == len(df):
+            values = index['values']
+            if index.get('type') == 'datetime':
+                values = pd.to_datetime(values, format='ISO8601')
+            elif index.get('type') == 'timedelta':
+                values = pd.to_timedelta(values)
+            df.index = pd.Index(values, name=index.get('name'))
         if units is None:
             units = raw.get('units', None)
         if indexUnits is None:

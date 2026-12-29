@@ -112,14 +112,14 @@ def key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operatio
         # if key is a column
         elif caller is not None and hasattr(caller, 'columns') and key in caller.columns:
             filter_str = filter_str.rstrip()
-            filter_str += " self.as_pandas()['" + key + "']"
+            filter_str += " self.as_pandas()[" + repr(key) + "]"
         # key might be a wellname, attribute or a pattern
-        elif caller is not None and hasattr(caller, 'find_Keys') and len(caller.find_Keys(key)) == 1:
+        elif caller is not None and hasattr(caller, 'find_keys') and len(caller.find_keys(key)) == 1:
             filter_str = filter_str.rstrip()
-            filter_str += " self.as_pandas()['" + caller.find_Keys(key)[0] + "']"
-        elif caller is not None and hasattr(caller, 'find_Keys') and len(caller.find_Keys(key)) > 1:
+            filter_str += " self.as_pandas()[" + repr(caller.find_keys(key)[0]) + "]"
+        elif caller is not None and hasattr(caller, 'find_keys') and len(caller.find_keys(key)) > 1:
             filter_str = filter_str.rstrip()
-            filter_str += " self.as_pandas()[" + str(list(caller.find_Keys(key))) + "]"
+            filter_str += " self.as_pandas()[" + str(list(caller.find_keys(key))) + "]"
             pandas_agg = '.any(axis=1)'
         else:
             filter_str += ' ' + key

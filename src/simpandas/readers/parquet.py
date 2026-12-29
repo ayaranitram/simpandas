@@ -109,5 +109,5 @@ def read_parquet(filepath,
 
     return SimDataFrame(data=df,
                         units=units or {},
-                        index_units=indexUnits or '',
+                        index_units=indexUnits or None,
                         **kw)

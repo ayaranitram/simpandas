@@ -24,6 +24,8 @@ def write_hdf5(sdf, filepath, group='simpandas', compression='gzip'):
             units         str[C]          – per-column unit strings
             @index_units  str             – attribute with index unit
             @index_name   str             – attribute with index name
+            @index_type   str             – type of the index if it contains dates,
+                                            stored as integer nanoseconds
 
     Files produced by this function are read back with
     ``simpandas.read_hdf5(path)`` (or ``simpandas.readers.h5.read_hdf5``).
@@ -85,11 +87,24 @@ def write_hdf5(sdf, filepath, group='simpandas', compression='gzip'):
     index_units_val = getattr(sdf, 'index_units', None)
     index_name = df.index.name
 
+    # prepare the arrays before opening the file, to not damage an existing file if it fails
+    data_arr = df.values.astype(np.float64)
+    idx_type = None
+    if isinstance(df.index, (pd.DatetimeIndex, pd.TimedeltaIndex)):  # HDF5 does not have a type for dates
+        idx = df.index
+        if getattr(idx, 'tz', None) is not None:
+            idx = idx.tz_convert('UTC').tz_localize(None)
+        idx_type = 'datetime64[ns]' if isinstance(idx, pd.DatetimeIndex) else 'timedelta64[ns]'
+        idx_ds = idx.to_numpy().astype(idx_type).astype(np.int64)
+    elif df.index.values.dtype.kind in ('U', 'S', 'O'):
+        idx_ds = np.array([str(v) for v in df.index.values], dtype=h5py.string_dtype())
+    else:
+        idx_ds = df.index.values
+
     with h5py.File(filepath, 'w') as f:
         grp = f.create_group(group)
 
         # --- data -----------------------------------------------------------
-        data_arr = df.values.astype(np.float64)
         grp.create_dataset('data', data=data_arr, compression=compression)
 
         # --- columns ---------------------------------------------------------
@@ -97,12 +112,9 @@ def write_hdf5(sdf, filepath, group='simpandas', compression='gzip'):
         grp.create_dataset('columns', data=col_bytes)
 
         # --- index -----------------------------------------------------------
-        idx_vals = df.index.values
-        if idx_vals.dtype.kind in ('U', 'S', 'O'):
-            idx_ds = np.array([str(v) for v in idx_vals], dtype=h5py.string_dtype())
-        else:
-            idx_ds = idx_vals
         grp.create_dataset('index', data=idx_ds, compression=compression)
+        if idx_type is not None:
+            grp.attrs['index_type'] = idx_type
 
         # --- units -----------------------------------------------------------
         if col_units_list is not None:

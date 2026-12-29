@@ -280,8 +280,14 @@ def write_excel(sdf, excel_writer, split_by=None, sheet_name=None, na_rep='',
             # write the column header, name and units
             for c in range(len(colselect)):
                 colUnit = ''
-                if colselect[c] in sdf.units:
+                if index and c < len(indexName):
+                    if type(indexUnits) is dict:
+                        colUnit = indexUnits.get(indexName[c], '')
+                    elif len(indexName) == 1:
+                        colUnit = indexUnits
+                elif colselect[c] in sdf.units:
                     colUnit = sdf.units[colselect[c]]
+                colUnit = '' if colUnit is None else colUnit
                 SDFworksheet.write(startrow, startcol+c, colselect[c], header_format)
                 SDFworksheet.write(startrow+1, startcol+c, colUnit, units_format)
 

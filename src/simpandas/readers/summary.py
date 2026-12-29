@@ -23,6 +23,7 @@ __all__ = ['read_summary']
 
 import struct
 import numpy as np
+import pandas as pd
 
 # Eclipse keyword data types → struct format + item size
 _DTYPE_MAP = {
@@ -99,6 +100,28 @@ def _read_keyword(fh):
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+def _elapsed_time(values, unit):
+    """
+    Convert the TIME vector to timedelta.
+
+    TIME is stored in single precision, so a round time (like 0.1 days) is
+    not exact. Each value is rounded to the day, hour or minute if the
+    difference is within the precision of the stored number, otherwise to the
+    closest second.
+    """
+    seconds_per_unit = {'YEAR': 365.25 * 86400, 'HOUR': 3600.0, 'HR': 3600.0, 'H': 3600.0,
+                        'MINUTE': 60.0, 'MIN': 60.0, 'SECOND': 1.0, 'SEC': 1.0, 'S': 1.0,
+                        }.get(str(unit or 'DAYS').strip().upper().rstrip('S') or 'S', 86400.0)
+    values = np.asarray(values, dtype=np.float64)
+    seconds = values * seconds_per_unit
+    tolerance = np.spacing(np.abs(values).astype(np.float32)).astype(np.float64) * seconds_per_unit
+    result = np.round(seconds)
+    for resolution in (60.0, 3600.0, 86400.0):
+        rounded = np.round(seconds / resolution) * resolution
+        result = np.where(np.abs(seconds - rounded) <= tolerance, rounded, result)
+    return pd.to_timedelta(result, unit='s')
+
 
 def read_summary(smspec_path,
                  unsmry_path=None,
@@ -410,12 +433,8 @@ def read_summary(smspec_path,
                                       hour=hour, minute=minute, second=second)
             time_col_name = next((c for c in ('TIME', 'YEARS') if c in df.columns), None)
             if time_col_name is not None:
-                if time_col_name == 'YEARS':
-                    delta_days = (df[time_col_name] * 365.25).round().astype('int64')
-                else:
-                    delta_days = df[time_col_name].round().astype('int64')
-                df.insert(0, 'DATE',
-                          start_date + pd.to_timedelta(delta_days, unit='D'))
+                df.insert(0, 'DATE', start_date + _elapsed_time(
+                    df[time_col_name], 'YEARS' if time_col_name == 'YEARS' else units_dict.get(time_col_name)))
                 units_dict['DATE'] = 'datetime'
         except Exception:
             pass  # malformed STARTDAT; silently skip DATE column

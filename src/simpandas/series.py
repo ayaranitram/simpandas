@@ -18,11 +18,13 @@ from shutil import get_terminal_size
 from pandas._config import get_option
 import fnmatch
 import warnings
+from numbers import Number as _Number
 
-from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unit_product as _unit_product, unit_division as _unit_division, unit_base as _unit_base, unit_power as _unit_power, unit_addition as _unit_addition, unit_base_power as _unit_base_power, unitless_names as _unitless_names, number, units, is_Unit, Unit
+from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unit_base_power as _unit_base_power, unitless_names as _unitless_names, number, units, is_Unit, Unit
 
 from .basics import SimBasics
 from .common.helpers import clean_axis as _clean_axis, string_new_name as _string_new_name
+from .common.unit_operations import compatible as _compatible, is_unitless as _is_unitless, operand_units as _operand_units, power_units as _power_units, units_operation as _units_operation
 from .common.slope import slope as _slope
 from .common.daterelated import is_date_string, to_datetime
 from .indexer import _SimLocIndexer, _iSimLocIndexer
@@ -602,24 +604,10 @@ class SimSeries(SimBasics, Series):
 
     def _arithmethic_operation(self, other, operation: str=None, level=None, fill_value=None, axis=0,
                                intersection_character=None):
-        def _units_operation(a, b, operation):
-            if operation in ['+', '-']:
-                return _unit_addition(a, b)
-            elif operation in ['*']:
-                return _unit_product(a, b)
-            elif operation in ['/', '//']:
-                return _unit_division(a, b)
-            elif operation in ['**', '^']:
-                return _unit_power(a, b)
-            elif operation in ['%']:
-                return a
-            elif operation in ['==', '!=', '>=', '<=', '>', '<']:
-                return 'unitless'
-            else:
-                raise ValueError("Unknown operation")
-
         params_ = self.params_
+        params_['reverse'] = False  # the flag belongs to this operation, not to its result
         _products = ['*', '/', '//', '%']
+        _comparisons = ['==', '!=', '>=', '<=', '>', '<']
         valid_operations = {
             # operator, Series.method, proposed fill_value
             '+': [Series.add, 'Addition', 0],
@@ -670,29 +658,23 @@ class SimSeries(SimBasics, Series):
                     self._common_rename(other, intersection_character=intersection_character, return_names_dict_only=True),
                     intersection_character=intersection_character)
                 params_['units'] = _units_operation(self.units, other.units, operation)
-                if self.units == other.units:
+                other_units = _operand_units(self.units, other.units, operation)
+                if other_units == other.units:
                     result = op_method(self.as_pandas(), other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
-                elif _convertible(other.units, self.units):
-                    other_c = _converter(other.as_pandas(), other.units, self.units,
+                elif other_units is not None:
+                    other_c = _converter(other.as_pandas(), other.units, other_units,
                                          print_conversion_path=self.verbose)
                     result = op_method(self.as_pandas(), other_c, level=level, fill_value=fill_value, axis=axis)
-                elif _convertible(self.units, other.units):
+                elif operation in ['+', '-', '%'] + _comparisons and _compatible(self.units, other.units):
                     self_c = _converter(self.as_pandas(), self.units, other.units,
                                         print_conversion_path=self.verbose)
-                    result = op_method(other.as_pandas(), self_c, level=level, fill_value=fill_value, axis=axis)
-                    params_['units'] = _units_operation(other.units, self.units, operation)
-                elif operation in _products and _convertible(_unit_base(other.units), _unit_base(self.units)):
-                    other_c = _converter(other.as_pandas(), _unit_base(other.units), _unit_base(self.units),
-                                         print_conversion_path=self.verbose)
-                    result = op_method(self.as_pandas(), other_c, level=level, fill_value=fill_value, axis=axis)
-                elif operation in _products and _convertible(_unit_base(self.units), _unit_base(other.units)):
-                    self_c = _converter(self.as_pandas(), _unit_base(self.units), _unit_base(other.units),
-                                        print_conversion_path=self.verbose)
-                    result = op_method(other.as_pandas(), self_c, level=level, fill_value=fill_value, axis=axis)
-                    params_['units'] = _units_operation(other.units, self.units, operation)
+                    result = op_method(self_c, other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
+                    params_['units'] = _units_operation(other.units, other.units, operation)
                 else:
                     result = op_method(self.as_pandas(), other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
-                    if type(self.units) is str and type(other.units) is str:
+                    if operation in _comparisons or _is_unitless(self.units) or _is_unitless(other.units):
+                        pass  # `_units_operation` already gave the right units
+                    elif type(self.units) is str and type(other.units) is str:
                         params_['units'] = self.units + operation + other.units
                     elif type(self.units) is dict and len(self.units) == 1 and type(other.units) is str:
                         params_['units'] = self.get_units_string() + operation + other.units
@@ -729,9 +711,16 @@ class SimSeries(SimBasics, Series):
                 intersection_character=intersection_character)
             params_['name'] = new_name
 
-        # other is int or float
-        elif type(other) in (int, float, complex):
+        # other is a plain number
+        elif isinstance(other, _Number) and not isinstance(other, bool):
             result = op_method(self.as_pandas(), other, level=level, fill_value=fill_value, axis=axis)
+            if operation in _comparisons:
+                params_['units'] = 'unitless'
+            elif operation in ['**', '^'] and not isinstance(other, complex):
+                if type(self.units) is str:
+                    params_['units'] = _power_units(self.units, other)
+                elif type(self.units) is dict:
+                    params_['units'] = {k: _power_units(u, other) for k, u in self.units.items()}
 
         # other is instance of unyts
         elif is_Unit(other):
@@ -740,14 +729,30 @@ class SimSeries(SimBasics, Series):
                     params_['units'] = _units_operation(other.units, self.units, operation)
                 else:
                     params_['units'] = _units_operation(self.units, other.units, operation)
-                if _convertible(other.unit, self.units):
-                    result = op_method(self.as_pandas(), other.to(self.units).value, level=level, fill_value=fill_value, axis=axis)
+                other_units = _operand_units(self.units, other.units, operation)
+                if other_units is not None:
+                    other_value = other.value if other_units == other.units else other.to(other_units).value
+                    result = op_method(self.as_pandas(), other_value, level=level, fill_value=fill_value, axis=axis)
                 elif operation in _products:
                     result = op_method(self.as_pandas(), other.value, level=level, fill_value=fill_value, axis=axis)
                 else:
                     raise NotImplementedError(op_label + " of SimSeries with not convertible Unyts is not implemented.")
             else:
-                result = op_method(self.as_simdataframe().as_pandas(), other, level=level, fill_value=fill_value, axis=axis).as_simseries()
+                # no units, or a different unit for each item of the index
+                item_units = self.units if type(self.units) is dict else {}
+                values, new_units = [], {}
+                for item, value in self.as_pandas().items():
+                    if _is_unitless(item_units.get(item)) and operation not in ['*', '/', '//']:
+                        raise NotImplementedError(op_label + " of SimSeries with not convertible Unyts is not implemented.")
+                    single = SimSeries([value], units=item_units.get(item) or 'dimensionless', name=self.name)
+                    single._reverse_ = self._reverse_
+                    single = single._arithmethic_operation(other, operation=operation, fill_value=fill_value)
+                    values.append(single.iloc[0] if not is_Unit(single.iloc[0]) else single.iloc[0].value)
+                    new_units[item] = single.units
+                result = Series(values, index=self.index, name=self.name)
+                params_['units'] = new_units
+                if len(set(new_units.values())) == 1:
+                    params_['units'] = list(new_units.values())[0]
 
         # lets Pandas deal with other types, maintain units, dtype and name
         else:
@@ -763,6 +768,19 @@ class SimSeries(SimBasics, Series):
     def _logical_operation(self, other, operation:str=None, level=None, fill_value=None, axis=0, precision:int=None):
         if operation not in ['>', '<', '==', '<=', '>=', '!=']:
             raise ValueError("`operation` must be a string representing a logical operation.")
+        if precision is not None and type(precision) is not int:
+            raise ValueError("`precision` must be an integer.")
+        if not isinstance(other, SimSeries):
+            if precision is None:
+                return self._arithmethic_operation(other, operation=operation, level=level, fill_value=fill_value,
+                                                   axis=axis)
+            if is_Unit(other):
+                other = other.to(self.units).value if _compatible(other.units, self.units) else other.value
+            other = round(other, precision) if isinstance(other, _Number) else other.round(precision) \
+                if hasattr(other, 'round') else other
+            rounded = self._class(data=self.as_pandas().round(precision), **self.params_)
+            return rounded._arithmethic_operation(other, operation=operation, level=level, fill_value=fill_value,
+                                                  axis=axis)
         operation = {
             '==': Series.eq,
             '!=': Series.ne,
@@ -771,7 +789,7 @@ class SimSeries(SimBasics, Series):
             '>': Series.gt,
             '<': Series.lt,
         }[operation]
-        if precision is None and _convertible(self.units, other.units):
+        if precision is None and _compatible(self.units, other.units):
             result = operation(self.as_pandas(), other.to(self.units).as_pandas(),
                                level=level, fill_value=fill_value, axis=axis)
         elif precision is None:
@@ -780,7 +798,7 @@ class SimSeries(SimBasics, Series):
                                level=level, fill_value=fill_value, axis=axis)
         elif type(precision) is not int:
             raise ValueError("`precision` must be an integer.")
-        elif _convertible(self.units, other.units):
+        elif _compatible(self.units, other.units):
             result = operation(self.as_pandas().round(precision), other.to(self.units).as_pandas().round(precision),
                                level=level, fill_value=fill_value, axis=axis)
         else:
@@ -1186,7 +1204,9 @@ class SimSeries(SimBasics, Series):
         return units(self.as_pandas().median(axis=axis, **kwargs), self.get_UnitsString())
 
     def mode(self, axis=0, **kwargs):
-        return units(self.as_pandas().mode(axis=axis, **kwargs), self.get_UnitsString())
+        params_ = self.params_
+        params_.pop('index', None)
+        return SimSeries(data=self.as_pandas().mode(**kwargs), **params_)
 
     def prod(self, axis=0, **kwargs):
         unit_base, unit_power = _unit_base_power(self.get_UnitsString())
@@ -1214,10 +1234,10 @@ class SimSeries(SimBasics, Series):
         return units(self.as_pandas().std(axis=axis, **kwargs), self.get_UnitsString())
 
     def var(self, axis=0, **kwargs):
-        return units(self.as_pandas().var(axis=axis, **kwargs), _unit_product(self.get_UnitsString(), self.get_UnitsString()))
+        return units(self.as_pandas().var(axis=axis, **kwargs), _power_units(self.get_UnitsString(), 2))
 
     def round(self, decimals=0, **kwargs):
-        return units(self.as_pandas().round(decimals=decimals, **kwargs), self.get_UnitsString())
+        return self._class(data=self.as_pandas().round(decimals=decimals, **kwargs), **self.params_)
 
     def get_keys(self, pattern=None):
         """
@@ -1533,20 +1553,21 @@ class SimSeries(SimBasics, Series):
                 catch = super().rename(index=index, axis=axis, copy=copy, inplace=inplace, level=level, errors=errors)
                 col_after = list(catch.index)
 
-            new_units = {}
-            for i in range(len(col_before)):
-                new_units[col_after[i]] = self.units[col_before[i]]
+            if type(self._units_) is dict:  # units for each item
+                new_units = {after: self._units_.get(before) for before, after in zip(col_before, col_after)}
+            else:
+                new_units = self._units_
             if inplace:
                 object.__setattr__(self, '_units_', new_units)
                 self.spdLocator = _SimLocIndexer("loc", self)
                 return None
             else:
-                catch.units = new_units
+                object.__setattr__(catch, '_units_', new_units)
                 catch.spdLocator = _SimLocIndexer("loc", catch)
                 return catch
         elif type(index) in (str, int, float):
             if inplace:
-                self.name = index.strip()
+                self.name = index.strip() if type(index) is str else index
                 self.spdLocator = _SimLocIndexer("loc", self)
                 return None
             else:

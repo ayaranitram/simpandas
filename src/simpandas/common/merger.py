@@ -11,6 +11,9 @@ __all__ = ['concat', 'merge']
 
 from simpandas.frame import SimDataFrame
 from simpandas.series import SimSeries
+from simpandas.common.lazy_unyts import convert_for_SimPandas as _converter
+from simpandas.common.unit_operations import compatible as _convertible, is_unitless as _is_unitless
+from simpandas.common.helpers import hashable
 import pandas as pd
 import logging
 
@@ -29,15 +32,13 @@ def concat(objs, axis=0, join='outer', ignore_index=False, keys=None, levels=Non
         logging.warning("Only 1 DataFrame received.")
         return objs[0]
 
+    objs = [ob for ob in objs if ob is not None]
     sim_objs = [ob for ob in objs if type(ob) in (SimDataFrame, SimSeries)]
     if len(sim_objs) == 0:
-        merged_units = None
         merged_params_ = {}
     elif len(sim_objs) == 1:
-        merged_units = sim_objs[0].get_units()
         merged_params_ = sim_objs[0].params_
     else:
-        merged_units = merge_units(sim_objs)
         merged_params_ = merge_SimParameters(sim_objs)
 
     index_units = None
@@ -46,26 +47,36 @@ def concat(objs, axis=0, join='outer', ignore_index=False, keys=None, levels=Non
             index_units = ob.index_units
             break
 
-    if index_units is None:
-        df_objs = [(ob.to(merged_units).as_pandas()
-                    if type(ob) in (SimSeries, SimDataFrame) else ob)
-                   for ob in objs]
-    else:
-        df_objs = [(ob.index_to(index_units).to(merged_units).as_pandas()
-                    if type(ob) in (SimSeries, SimDataFrame) else ob)
-                   for ob in objs]
+    by_rows = axis in (0, 'index', 'rows')
 
-    if 'units' in merged_params_:
-        del merged_params_['units']
+    # when stacking rows, each column can have only one unit: the first one defined for that column
+    column_units = {}
+    if by_rows:
+        for ob in sim_objs:
+            for col, unit in zip(ob.columns, _units_list(ob)):
+                if _is_unitless(column_units.get(col)) and not _is_unitless(unit):
+                    column_units[col] = unit
 
-    if copy:
-        df_objs = [obj.copy() if hasattr(obj, 'copy') else obj for obj in df_objs]
+    df_objs = []
+    for ob in objs:
+        if type(ob) in (SimSeries, SimDataFrame):
+            if index_units is not None and type(ob.index_units) is str and ob.index_units != index_units:
+                ob = ob.index_to(index_units)
+            if by_rows:
+                ob = _columns_to_units(ob, column_units)
+            ob = ob.as_pandas()
+        df_objs.append(ob.copy() if copy and hasattr(ob, 'copy') else ob)
 
     concat_kwargs = dict(axis=axis, join=join, ignore_index=ignore_index, keys=keys, levels=levels, names=names,
                          verify_integrity=verify_integrity, sort=sort)
     sdf = pd.concat(df_objs, **concat_kwargs)
     if len(sim_objs) > 0:
-        sdf = SimDataFrame(data=sdf, units=merged_units, **merged_params_)
+        if by_rows:
+            merged_units = [column_units.get(col) for col in (sdf.columns if hasattr(sdf, 'columns') else [sdf.name])]
+        else:
+            merged_units = [unit for ob in objs for unit in _units_list(ob)]
+        merged_params_['units'] = merged_units
+        sdf = SimDataFrame(data=sdf, **merged_params_)
 
     if squeeze:
         squeezed = sdf.squeeze()
@@ -75,6 +86,57 @@ def concat(objs, axis=0, join='outer', ignore_index=False, keys=None, levels=Non
         return squeezed
     else:
         return sdf
+
+
+def _units_list(obj):
+    """Return the units of the columns of ``obj`` by position. Plain pandas objects do not have units."""
+    if type(obj) is SimDataFrame:
+        return obj._units_list()
+    if type(obj) is SimSeries:
+        units = obj.units
+        if type(units) is dict:
+            units = units.get(obj.name) if len(units) != 1 else list(units.values())[0]
+        return [units if type(units) is str else None]
+    return [None] * (len(obj.columns) if hasattr(obj, 'columns') else 1)
+
+
+def _columns_to_units(obj, column_units):
+    """Convert each column of ``obj`` to the unit of its name in the dictionary ``column_units``."""
+    for i, (col, unit) in enumerate(zip(obj.columns, _units_list(obj))):
+        target = column_units.get(col)
+        if unit == target or _is_unitless(unit) or _is_unitless(target):
+            continue
+        if not _convertible(unit, target):
+            logging.warning(f"The units of the column '{col}' are not compatible: {unit} can't be converted to "
+                            f"{target}. Its values are used without conversion.")
+            continue
+        if type(obj) is SimSeries:
+            return obj.to(target)
+        data = obj.as_pandas().copy()
+        data.isetitem(i, _converter(data.iloc[:, i], unit, target, print_conversion_path=obj.verbose))
+        params_ = obj.params_
+        params_['units'] = _units_list(obj)
+        params_['units'][i] = target
+        obj = SimDataFrame(data=data, **params_)
+    return obj
+
+
+def joined_units(columns, objs, suffixes):
+    """
+    Return the list of units for ``columns``, the columns resulting from
+    joining side by side the ``objs``, after adding the ``suffixes`` to the
+    names repeated in several of them.
+    """
+    available = [(col, str(col) + suffix if suffix else col, unit)
+                 for obj, suffix in zip(objs, suffixes)
+                 for col, unit in zip([obj.name] if isinstance(obj, pd.Series) else obj.columns, _units_list(obj))]
+    result = []
+    for col in columns:
+        match = next((i for i, (name, renamed, _) in enumerate(available) if col == renamed), None)
+        if match is None:
+            match = next((i for i, (name, _, _) in enumerate(available) if col == name), None)
+        result.append(None if match is None else available.pop(match)[2])
+    return result
 
 
 def merge_index(left, right, how='outer', *, drop_duplicates=True, keep='first'):
@@ -106,27 +168,15 @@ def merge_index(left, right, how='outer', *, drop_duplicates=True, keep='first')
 
     """
 
-    def merge_append(frame, new_index):
+    def to_frame(frame):
         if type(frame) is SimSeries:
-            frame = frame.sdf
-        elif type(frame) is pd.Series:
-            frame = SimDataFrame(frame)
-        if frame.index.duplicated('first').sum() > 0:
-            dup_frame = frame[frame.index.duplicated('first')]
-            temp = frame[~frame.index.duplicated('first')].reindex(index=new_index)
-            new_frame = None
-            for dup in range(len(dup_frame.index)):
-                if new_frame is None:
-                    new_frame = pd.concat([temp.iloc[0:list(temp.index).index(dup_frame.index[dup]) + 1],
-                                           dup_frame.iloc[[dup]]])
-                else:
-                    new_frame = pd.concat([new_frame,
-                                           temp.iloc[list(temp.index).index(dup - 1):list(temp.index).index(dup)],
-                                           dup_frame.iloc[[dup]]])
-            new_frame = pd.concat([new_frame, temp.iloc[list(temp.index).index(dup_frame.index[dup]) + 1:]])
-        else:
-            new_frame = frame.reindex(index=new_index)
-        return SimDataFrame(new_frame, **frame.params_)
+            return frame.sdf
+        return SimDataFrame(frame) if type(frame) is pd.Series else frame
+
+    def align(left, right):
+        """Align frames having repeated labels in the index, as Pandas does to operate them."""
+        aligned = left.as_pandas().align(right.as_pandas(), join=how, axis=0)
+        return tuple(SimDataFrame(data, **frame.params_) for data, frame in zip(aligned, (left, right)))
 
     if how not in ('outer', 'inner', 'left', 'right', 'cross'):
         raise ValueError("how must be 'outer', 'iner', 'left', 'right' or 'cross'")
@@ -164,7 +214,10 @@ def merge_index(left, right, how='outer', *, drop_duplicates=True, keep='first')
                 ~right.index.duplicated(keep)].reindex(index=new_index)
             # return left.drop_duplicates().reindex(index=new_index), right.drop_duplicates().reindex(index=new_index)
         else:
-            return merge_append(left, new_index), merge_append(right, new_index)
+            left, right = to_frame(left), to_frame(right)
+            if left.index.has_duplicates or right.index.has_duplicates:
+                return align(left, right)
+            return tuple(SimDataFrame(frame.reindex(index=new_index), **frame.params_) for frame in (left, right))
 
 
 def merge_units(left, right=None, suffixes=('_x', '_y')):
@@ -561,8 +614,28 @@ def merge(left, right, how='inner', on=None,
     elif type(left) is pd.Series:
         ileft = left
 
+    if type(left) in (SimDataFrame, SimSeries) and type(right) in (SimDataFrame, SimSeries):
+        # the keys must be in the same units to be compared
+        if left_index and right_index:
+            if type(left.index_units) is str and type(right.index_units) is str and \
+                    left.index_units != right.index_units and _convertible(right.index_units, left.index_units):
+                iright = right.index_to(left.index_units).as_pandas()
+        elif not left_index and not right_index:
+            left_keys, right_keys = (left_on, right_on) if on is None else (on, on)
+            if left_keys is None and right_keys is None:
+                left_keys = right_keys = [col for col in left.columns if col in right.columns]
+            left_keys = [left_keys] if type(left_keys) is str else left_keys
+            right_keys = [right_keys] if type(right_keys) is str else right_keys
+            if how != 'cross' and type(left_keys) is list and type(right_keys) is list:
+                left_units = dict(zip(left.columns, _units_list(left)))
+                right = _columns_to_units(right, {r: left_units.get(l) for l, r in zip(left_keys, right_keys)
+                                                  if hashable(l) and hashable(r)})
+                iright = right.as_pandas()
+
     mergeddata = pd.merge(ileft, iright, how=how, on=on, left_on=left_on, right_on=right_on, left_index=left_index,
                           right_index=right_index, sort=sort, suffixes=suffixes, copy=copy, indicator=indicator,
                           validate=validate)
-    params['units'] = merge_units(left, right, suffixes=suffixes)
+    params['units'] = joined_units(mergeddata.columns, [left, right], suffixes)
+    if not left_index and not right_index:  # the index of the result is a new one
+        params['index_name'], params['index_units'] = None, None
     return SimDataFrame(data=mergeddata, **params)
