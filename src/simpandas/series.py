@@ -605,7 +605,7 @@ class SimSeries(SimBasics, Series):
                 self.units[key] = units
         super().__setitem__(key, value)
 
-    def _arithmethic_operation(self, other, operation: str=None, level=None, fill_value=None, axis=0,
+    def _arithmethic_operation(self, other, operation: str=None, level=None, fill_value=None, axis=None,
                                intersection_character=None):
         params_ = self.params_
         params_['reverse'] = False  # the flag belongs to this operation, not to its result
@@ -647,8 +647,8 @@ class SimSeries(SimBasics, Series):
             self.index = SimIndex(self.index, units=self.index_units)
 
         # the frame takes care of the units of its columns
-        if isinstance(other, DataFrame) and isinstance(other, SimBasics) and operation in ['+', '-']:
-            return other.__radd__(self) if operation == '+' else other.__rsub__(self)
+        if isinstance(other, DataFrame) and isinstance(other, SimBasics):
+            return other._operate_series(self, operation, level=level, fill_value=fill_value, axis=axis, reflected=True)
 
         # both SimSeries
         if isinstance(other, SimSeries):

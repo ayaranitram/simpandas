@@ -3,6 +3,8 @@
 Regression tests for the problems found reviewing the units handling,
 the table operations and the file round trips.
 """
+import operator
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -597,3 +599,164 @@ def test_cmg_ton_is_the_short_one():
     assert book.code_for_unit('USton') == ('7|', 'USton')
     code, _ = book.code_for_unit('ton')  # the long one
     assert book.by_index[int(code.strip('|'))] == 'long-ton'
+
+
+class TestNamedMethods:
+    """``x.radd(y)``, ``x.multiply(y)``... follow the same rules as the operators."""
+    METER, FOOT = SimSeries([4., 2.], units='m', name='A'), SimSeries([1., 5.], units='ft', name='A')
+    OPERATORS = {'add': operator.add, 'sub': operator.sub, 'mul': operator.mul, 'truediv': operator.truediv,
+                 'floordiv': operator.floordiv, 'mod': operator.mod, 'pow': operator.pow}
+
+    @staticmethod
+    def check_same(result, expected):
+        assert type(result) is type(expected)
+        assert np.allclose(np.asarray(result, dtype=float), np.asarray(expected, dtype=float), equal_nan=True)
+        assert str(result.units) == str(expected.units)
+
+    @pytest.mark.parametrize('as_frame', [False, True])
+    @pytest.mark.parametrize('method', list(OPERATORS))
+    def test_reflected(self, method, as_frame):
+        first, last = (self.METER.sdf, self.FOOT.sdf) if as_frame else (self.METER, self.FOOT)
+        self.check_same(getattr(last, f'r{method}')(first), self.OPERATORS[method](first, last))
+        self.check_same(getattr(last, f'r{method}')(3), self.OPERATORS[method](3, last))
+
+    def test_values(self):
+        assert self.FOOT.radd(self.METER).tolist() == pytest.approx([4.3048, 3.524])
+        assert self.FOOT.radd(self.METER).units == 'm'
+        assert self.METER.rsub(units(1, 'ft')).units == 'ft'
+
+    @pytest.mark.parametrize('alias, method', [('subtract', 'sub'), ('multiply', 'mul'), ('divide', 'truediv'),
+                                               ('rdiv', 'rtruediv')])
+    def test_alias(self, alias, method):
+        self.check_same(getattr(self.METER, alias)(self.FOOT), getattr(self.METER, method)(self.FOOT))
+        self.check_same(getattr(self.METER.sdf, alias)(self.FOOT.sdf), getattr(self.METER.sdf, method)(self.FOOT.sdf))
+
+    def test_divmod(self):
+        for quotient, remainder in (divmod(self.METER, self.FOOT), self.METER.divmod(self.FOOT),
+                                    self.FOOT.rdivmod(self.METER)):
+            self.check_same(quotient, self.METER // self.FOOT)
+            self.check_same(remainder, self.METER % self.FOOT)
+
+    def test_fill_value(self):
+        left, right = SimSeries([1., None], units='m'), SimSeries([None, 2.], units='m')
+        assert right.rsub(left, fill_value=5).tolist() == [-4., 3.]
+        assert np.isnan(right.rsub(left)).all()
+        assert left.rsub(5, fill_value=1).tolist() == [4., 4.]
+        assert left.sdf.add(2, fill_value=0).iloc[:, 0].tolist() == [3., 2.]
+
+    def test_axis(self):
+        frame = SimDataFrame({'A': [1., 2.], 'B': [3., 4.]}, units={'A': 'm', 'B': 's'})
+        rows = pd.Series([10., 100.])
+        for result in (frame.multiply(rows, axis=0), frame.mul(rows, axis='index'), frame.rmul(rows, axis=0)):
+            assert values_of(result) == [[10., 30.], [200., 400.]]
+            assert units_of(result) == {'A': 'm', 'B': 's'}
+        assert values_of(frame * pd.Series({'A': 10., 'B': 100.})) == [[10., 300.], [20., 400.]]
+
+    def test_series_and_frame(self):
+        frame = SimDataFrame({'A': [1., 2.], 'B': [4., 8.]}, units={'A': 'm', 'B': 's'})
+        mass = SimSeries([8., 16.], units='kg', name='W')
+        assert values_of(mass / frame) == [[8., 2.], [8., 2.]]
+        assert units_of(mass / frame) == {'A': 'kg/m', 'B': 'kg/s'}
+        assert units_of(mass * frame) == {'A': 'kg*m', 'B': 'kg*s'}
+        assert values_of(SimSeries([1., 2.], units='m', name='A') < frame) == [[False, True], [False, True]]
+
+    def test_percentage_as_exponent(self):
+        result = 4 ** SimSeries([50.], units='%')
+        assert result.tolist() == [2.]
+        assert result.units is None or result.units == {}
+
+
+class TestFramesWithOtherColumns:
+    @staticmethod
+    def frame(units_, *columns, **kwargs):
+        return SimDataFrame(dict(zip(units_, columns)), units=units_, **kwargs)
+
+    def test_sum(self):
+        length, mass = self.frame({'L': 'm'}, [4., 5.]), self.frame({'W': 'kg'}, [1., 2.])
+        assert values_of(length + mass) == [[4., 1.], [5., 2.]]
+        assert units_of(length + mass) == {'L': 'm', 'W': 'kg'}
+        assert values_of(length - mass) == [[4., -1.], [5., -2.]]
+        assert units_of(sum([length, mass, length])) == {'L': 'm', 'W': 'kg'}
+        assert values_of(sum([length, mass, length])) == [[8., 1.], [10., 2.]]
+
+    @pytest.mark.parametrize('auto_append', [False, True])
+    def test_some_columns_in_common(self, auto_append):
+        left = self.frame({'L': 'm', 'T': 's'}, [4.], [3.], auto_append=auto_append)
+        right = self.frame({'L': 'cm', 'W': 'kg'}, [100.], [1.])
+        assert values_of(left + right) == [[5., 3., 1.]]
+        assert units_of(left + right) == {'L': 'm', 'T': 's', 'W': 'kg'}
+
+    def test_missing_rows(self):
+        length, mass = self.frame({'L': 'm'}, [4., 5.]), self.frame({'W': 'kg'}, [1.])
+        assert np.isnan((length + mass)['W'].iloc[1])
+        assert values_of(length.add(mass, fill_value=0)) == [[4., 1.], [5., 0.]]
+
+    def test_product(self):
+        length, mass = self.frame({'L': 'm'}, [4., 6.]), self.frame({'W': 'kg'}, [1., 2.])
+        assert values_of(length / mass) == [[4.], [3.]]
+        assert units_of(length / mass) == {'L': 'm/kg'}
+        with pytest.raises(NotImplementedError, match='common columns'):
+            length * self.frame({'W': 'kg', 'T': 's'}, [1., 2.], [1., 2.])
+
+    def test_names_with_a_common_side(self):
+        options = {'name_separator': ':'}
+        oil = self.frame({'WOPR:1': 'm', 'WOPR:2': 'm'}, [4.], [5.], **options)
+        water = self.frame({'WWPR:2': 'cm', 'WWPR:3': 'm'}, [100.], [2.], **options)
+        assert units_of(oil + water) == {'WOPR:1': 'm', 'WOPR+WWPR:2': 'm', 'WWPR:3': 'm'}
+        assert values_of(oil + water) == [[4., 6., 2.]]
+        assert units_of(oil * water) == {'WOPR:1': 'm', 'WOPR*WWPR:2': 'm2'}
+        other = self.frame({'WWPR:3': 'm', 'WWPR:4': 'm'}, [1.], [2.], **options)
+        assert units_of(oil + other) == {'WOPR:1': 'm', 'WOPR:2': 'm', 'WWPR:3': 'm', 'WWPR:4': 'm'}
+        mass = self.frame({'WGMR:1': 'kg', 'WGMR:2': 'kg'}, [1.], [2.], **options)
+        assert units_of(oil + mass) == {'WOPR:1': 'm', 'WOPR:2': 'm', 'WGMR:1': 'kg', 'WGMR:2': 'kg'}
+
+    def test_rename_in_place(self):
+        frame = self.frame({'L': 'm', 'W': 'kg'}, [4.], [1.])
+        frame.rename(columns={'L': 'X'}, inplace=True)
+        assert units_of(frame) == {'X': 'm', 'W': 'kg'}
+
+
+class TestInPlace:
+    OPERATORS = {'mul': 'm*kg', 'truediv': 'm/kg', 'floordiv': 'm/kg'}
+
+    @pytest.mark.parametrize('as_frame', [False, True])
+    @pytest.mark.parametrize('method', list(OPERATORS))
+    def test_units(self, method, as_frame):
+        length = SimSeries([4., 6.], units='m', name='L')
+        length = length.sdf if as_frame else length
+        mass = SimSeries([2., 3.], units='kg', name='W')
+        expected = getattr(operator, method)(length, mass)
+        result = getattr(operator, f'i{method}')(length, mass)
+        assert result is length
+        assert np.array_equal(np.asarray(result), np.asarray(expected))
+        assert (units_of(result) == {'L': self.OPERATORS[method]}) if as_frame else \
+            (result.units == self.OPERATORS[method] and result.name == 'L')
+
+    def test_power(self):
+        length = SimSeries([4., 6.], units='m')
+        length **= 2
+        assert (length.tolist(), length.units) == ([16., 36.], 'm2')
+
+    def test_column(self):
+        frame = SimDataFrame({'L': [4., 6.], 'W': [2., 3.]}, units={'L': 'm', 'W': 'kg'})
+        column = frame['L']
+        column *= frame['W']
+        assert column.units == 'm*kg'
+        assert values_of(frame) == [[4., 2.], [6., 3.]]  # it still is in m
+        frame['L'] *= frame['W']
+        assert values_of(frame) == [[8., 2.], [18., 3.]]
+        assert units_of(frame) == {'L': 'm*kg', 'W': 'kg'}
+
+    def test_same_units(self):
+        length = SimSeries([4., 6.], units='m')
+        same = length
+        length += SimSeries([100., 200.], units='cm')
+        assert same is length
+        assert (length.tolist(), length.units) == ([5., 8.], 'm')
+
+    def test_plain_frame(self):
+        frame = SimDataFrame({'L': [4.]}, units={'L': 'm'})
+        same = frame
+        frame += pd.DataFrame({'L': [1.], 'X': [1.]})
+        assert same is frame
+        assert (values_of(frame), units_of(frame)) == ([[5.]], {'L': 'm'})

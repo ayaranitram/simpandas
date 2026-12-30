@@ -272,6 +272,10 @@ Named arithmetic methods:
 | `mod(other, ...)` | `%` | Modulo |
 | `pow(other, ...)` | `**` | Power |
 
+`subtract`, `multiply` and `divide` are the same as `sub`, `mul` and `truediv`, and
+`radd`, `rsub`, `rmul`... have the operands in the other order: `x.rsub(y)` is `y - x`.
+The operators in place, like `df *= other`, update the units too.
+
 `other` may be a scalar, a plain `pd.Series`/`pd.DataFrame`, or another Sim
 object.  When `other` is a Sim object with convertible units, conversion is
 applied automatically before the operation.
@@ -296,6 +300,9 @@ any, the `SimSeries` is a new column, and a `unyts` value raises `NotImplemented
 length + mass + length          # L is 2 * length, and W does not change
 length + mass + units(1, 'ft')  # added to L only
 ```
+
+Two `SimDataFrame` are added by the name of their columns, and the columns that are
+only in one of them stay in the result.
 
 Unary helpers:
 

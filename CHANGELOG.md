@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sum of two `SimSeries` with units that are not compatible is a `SimDataFrame` with both as columns: `m + kg` has a column in `m` and other in `kg`, as `4_m + 1_kg` is `(4_m, 1_kg)` in `unyts`. In a subtraction the second column changes its sign. The values were added, with the units `m+kg`.
 - A `SimSeries` or a `unyts` value is added only to the columns of a `SimDataFrame` with compatible units, and the others don't change, as `(4_m, 1_kg) + 4_m` is `(8_m, 1_kg)` in `unyts`. If there isn't any, the `SimSeries` is a new column, and the `unyts` value raises `NotImplementedError`. Columns without units take the value too, if other column is compatible or none has units.
 - The sum of two `SimDataFrame` raises `NotImplementedError` if a column with the same name is not compatible.
+- The sum or the difference of two `SimDataFrame` keeps the columns that are only in the second one, as new columns. They were lost, and without any column in common the result was the first `SimDataFrame`. Products, divisions and comparisons without any column in common use the second `SimDataFrame` as a `SimSeries` if it has a single column, otherwise they raise `NotImplementedError`.
+- The arithmetic methods use the argument `axis` to match a `Series` with the rows or the columns of a `SimDataFrame`, as pandas does. It was ignored.
+- `number ** series` has no units if the exponent has none, and a percentage is a fraction there too.
 - **Percentages are fractions in products, divisions and powers**: `4 m * 50%` is `2 m`, it was `200 m`, and `(50%) ** 2` is `25%`. It was already so when multiplying by `units(50, '%')`. Sums, comparisons, and products by a plain number (`50% * 2` is `100%`) are not affected. `prod`, `cumprod` and `var` follow the same rule.
 - `cumprod` has no units, because each row would have a different power of the original ones.
 - `write_schedule` raises an error for a history that `WCONHIST` can't represent (only liquid, reservoir volume or THP). The rates were lost without any message.
@@ -23,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Units in calculations
 - A `unyts` value operated with a `SimSeries` (`units(30, 'm') * series`) follows the same rules as two `SimSeries`: the values are converted, also for reciprocal units like `1/day`, and volume and mass are not added.
 - Units of the division by a compound unit: `m` divided by `stb/day` is not `m/stb/day`, and `stb` divided by `stb/day` is `day`.
+- `radd`, `rsub`, `rmul`, `rtruediv`, `rfloordiv`, `rmod`, `rpow`, `subtract`, `multiply`, `divide` and `divmod` follow the same rules as the operators. They ignored the units: `4 m` and `1 ft` were `5 m`.
+- `*=`, `/=`, `//=`, `**=` and the other operators in place update the units too: `m *= kg` is in `m*kg`.
+- `SimSeries * SimDataFrame`, and the other operators in that order.
+- `rename(inplace=True)` keeps the units of the renamed columns, and so does the sum of `WOPR:1` and `WWPR:1`.
 - An exponent without units, `series ** units(2, 'dimensionless')`, gives `m2` and not `m^dimensionless`.
 - `prod` ignores the missing values in the power of the units, and raises every part of a compound unit. `rms(axis=1)` calculates the square root and has units.
 - `slope` has the units of the values by the units of the index, by day if the index are dates.

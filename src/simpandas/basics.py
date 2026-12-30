@@ -28,11 +28,12 @@ from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
 from .common.unit_operations import other_quantity as _other_quantity, is_ratio as _is_ratio, is_unitless as _is_unitless, \
     set_method_units as _set_method_units, compatible as _compatible, is_percent as _is_percent, by_hundred as _by_hundred, \
-    unit_value as _unit_value, ratio_units as _ratio_units
+    unit_value as _unit_value, ratio_units as _ratio_units, units_operation as _units_operation
 
 logging.basicConfig(level=logging.INFO)
 
 
+_REFLECTED_METHODS = {'+': 'radd', '-': 'rsub', '*': 'rmul', '/': 'rtruediv', '//': 'rfloordiv', '%': 'rmod', '**': 'rpow'}
 _COMPARISON_METHODS = {'==': 'eq', '!=': 'ne', '>=': 'ge', '<=': 'le', '>': 'gt', '<': 'lt'}
 
 
@@ -670,7 +671,7 @@ class SimBasics(object, metaclass=SimType):
         """
         return self.__neg__()
 
-    def add(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def add(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Add `other` to this object with unit conversion support.
 
         Parameters
@@ -681,8 +682,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before addition.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to add.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -694,7 +696,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='+', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def sub(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def sub(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Subtract `other` from this object with unit conversion support.
 
         Parameters
@@ -705,8 +707,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before subtraction.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to subtract.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -718,7 +721,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='-', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def mul(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def mul(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Multiply this object by `other` with unit multiplication.
 
         Parameters
@@ -729,8 +732,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this (typically 1 for multiplication).
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to multiply.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -742,7 +746,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='*', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def truediv(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def truediv(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Divide this object by `other` with unit division.
 
         Parameters
@@ -753,8 +757,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before division.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to divide.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -766,7 +771,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='/', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def div(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def div(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Alias for :py:meth:`truediv`; divide by `other`.
 
         This method is provided for compatibility with older code.
@@ -984,7 +989,7 @@ class SimBasics(object, metaclass=SimType):
         """Test != against `other` at 6 decimal places precision."""
         return self.ne(other, precision=6)
 
-    def floordiv(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def floordiv(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Floor division of this object by `other`.
 
         Parameters
@@ -995,8 +1000,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before division.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to divide.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -1008,7 +1014,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='//', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def mod(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def mod(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Modulo operation: this object mod `other`.
 
         Parameters
@@ -1019,8 +1025,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before modulo.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to apply modulo.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -1032,7 +1039,7 @@ class SimBasics(object, metaclass=SimType):
         return self._arithmethic_operation(other, operation='%', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
 
-    def pow(self, other, level=None, fill_value=None, axis=0, intersection_character=None):
+    def pow(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
         """Raise this object to the power of `other`.
 
         Parameters
@@ -1043,8 +1050,9 @@ class SimBasics(object, metaclass=SimType):
             Level name or position for broadcasting on MultiIndex.
         fill_value : scalar, optional
             Fill missing values with this before exponentiation.
-        axis : {0, 1, 'index', 'columns'}, default 0
-            Axis along which to apply exponentiation.
+        axis : {0, 1, 'index', 'columns'}, optional
+            Match the labels of a Series with the index or with the columns of a
+            SimDataFrame. By default, the columns if all the labels are there.
         intersection_character : str, optional
             Character used when combining column names.
 
@@ -1055,6 +1063,85 @@ class SimBasics(object, metaclass=SimType):
         """
         return self._arithmethic_operation(other, operation='**', level=level, fill_value=fill_value, axis=axis,
                                            intersection_character=intersection_character)
+
+    def subtract(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
+        """Alias for :py:meth:`sub`."""
+        return self.sub(other, level=level, fill_value=fill_value, axis=axis,
+                        intersection_character=intersection_character)
+
+    def multiply(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
+        """Alias for :py:meth:`mul`."""
+        return self.mul(other, level=level, fill_value=fill_value, axis=axis,
+                        intersection_character=intersection_character)
+
+    def divide(self, other, level=None, fill_value=None, axis=None, intersection_character=None):
+        """Alias for :py:meth:`truediv`."""
+        return self.truediv(other, level=level, fill_value=fill_value, axis=axis,
+                            intersection_character=intersection_character)
+
+    def divmod(self, other, level=None, fill_value=None, axis=None):
+        """Return the floor division and the modulo of this object by `other`."""
+        return (self.floordiv(other, level=level, fill_value=fill_value, axis=axis),
+                self.mod(other, level=level, fill_value=fill_value, axis=axis))
+
+    def _reflected_method(self, other, operation, level=None, fill_value=None, axis=None):
+        """
+        Calculate ``other operation self``, following the same rules for the
+        units as the operator, with the arguments of the pandas methods.
+        """
+        if isinstance(other, SimBasics):
+            return other._arithmethic_operation(self, operation=operation, level=level, fill_value=fill_value, axis=axis)
+        if is_Unit(other):
+            operand = self if fill_value is None else self.fillna(fill_value)
+            return getattr(operand, f'__{_REFLECTED_METHODS[operation]}__')(other)
+        options = {'level': level, 'fill_value': fill_value, 'axis': axis}
+        if operation in ('+', '*'):
+            return self._reverse()._arithmethic_operation(other, operation=operation, **options)
+        if operation == '-':
+            return -self._reverse()._arithmethic_operation(other, operation='-', **options) + 0  # 0 instead of -0
+        options = {key: value for key, value in options.items() if value is not None}
+        if operation == '%':
+            return self._reflected_modulo(other, **options)
+        if operation == '**':
+            return self._reflected_power(other, **options)
+        return self._reflected_division(other, _REFLECTED_METHODS[operation], **options)
+
+    def radd(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other + self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '+', level=level, fill_value=fill_value, axis=axis)
+
+    def rsub(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other - self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '-', level=level, fill_value=fill_value, axis=axis)
+
+    def rmul(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other * self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '*', level=level, fill_value=fill_value, axis=axis)
+
+    def rtruediv(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other / self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '/', level=level, fill_value=fill_value, axis=axis)
+
+    def rdiv(self, other, level=None, fill_value=None, axis=None):
+        """Alias for :py:meth:`rtruediv`."""
+        return self.rtruediv(other, level=level, fill_value=fill_value, axis=axis)
+
+    def rfloordiv(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other // self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '//', level=level, fill_value=fill_value, axis=axis)
+
+    def rmod(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other % self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '%', level=level, fill_value=fill_value, axis=axis)
+
+    def rpow(self, other, level=None, fill_value=None, axis=None):
+        """Return ``other ** self``, with the same rules for the units as the operator."""
+        return self._reflected_method(other, '**', level=level, fill_value=fill_value, axis=axis)
+
+    def rdivmod(self, other, level=None, fill_value=None, axis=None):
+        """Return the floor division and the modulo of `other` by this object."""
+        return (self.rfloordiv(other, level=level, fill_value=fill_value, axis=axis),
+                self.rmod(other, level=level, fill_value=fill_value, axis=axis))
 
     def __add__(self, other):
         """Implement self + other."""
@@ -1073,24 +1160,65 @@ class SimBasics(object, metaclass=SimType):
                      if not _is_unitless(unit)]
         return len(own_units) > 0 and all(_other_quantity(unit, other.units) for unit in own_units)
 
-    def _gets_new_column(self, other) -> bool:
-        """Return True if the sum with ``other`` has more columns than this object, that can't be updated in place."""
-        if not isinstance(other, SimBasics):
-            return False
-        return isinstance(other, DataFrame) and not self._is_frame() or \
-            isinstance(other, Series) and self._is_another_quantity(other)
+    def _in_place(self, other, operator):
+        """
+        Update this object with the values and the units of ``operator(other)``.
+        If the result has other columns it can't be updated, it is returned instead.
+        """
+        result = getattr(self, operator)(other)
+        if result.ndim != self.ndim or self._is_frame() and list(result.columns) != list(self.columns):
+            if isinstance(other, SimBasics):
+                return result
+            result = result[list(self.columns)]  # as pandas does
+        new_units = result._units_list() if self._is_frame() else result.units
+        if new_units == (self._units_list() if self._is_frame() else self.units):
+            return self._inplace_method(other, lambda *_: result)
+        # not in the same memory: other object sharing it would keep the previous units
+        if hasattr(self, '_reset_cacher'):
+            self._reset_cacher()
+        self._update_inplace(result.reindex_like(self))
+        object.__setattr__(self, '_units_', new_units)
+        return self
 
     def __iadd__(self, other):
         """Implement self += other."""
-        return self + other if self._gets_new_column(other) else super().__iadd__(other)
+        return self._in_place(other, '__add__')
 
     def __isub__(self, other):
         """Implement self -= other."""
-        return self - other if self._gets_new_column(other) else super().__isub__(other)
+        return self._in_place(other, '__sub__')
+
+    def __imul__(self, other):
+        """Implement self *= other."""
+        return self._in_place(other, '__mul__')
+
+    def __itruediv__(self, other):
+        """Implement self /= other."""
+        return self._in_place(other, '__truediv__')
+
+    def __ifloordiv__(self, other):
+        """Implement self //= other."""
+        return self._in_place(other, '__floordiv__')
+
+    def __imod__(self, other):
+        """Implement self %= other."""
+        return self._in_place(other, '__mod__')
+
+    def __ipow__(self, other):
+        """Implement self **= other."""
+        return self._in_place(other, '__pow__')
+
+    def __divmod__(self, other):
+        """Implement divmod(self, other)."""
+        return self // other, self % other
+
+    def __rdivmod__(self, other):
+        """Implement divmod(other, self)."""
+        return self.__rfloordiv__(other), self.__rmod__(other)
 
     def __mul__(self, other):
         """Implement self * other."""
-        return self._arithmethic_operation(other, operation='*', fill_value=self._alignment_fill(other, 1))
+        return self._arithmethic_operation(other, operation='*', fill_value=self._alignment_fill(other, True))
 
     def __truediv__(self, other):
         """Implement self / other (true division)."""
@@ -1132,7 +1260,7 @@ class SimBasics(object, metaclass=SimType):
         """Implement self < other."""
         return self._arithmethic_operation(other, operation='<', fill_value=None)
 
-    def _compare(self, other, operation, level=None, axis=0, precision=None):
+    def _compare(self, other, operation, level=None, axis=None, precision=None):
         """Compare with ``other``, both rounded to ``precision`` decimals if it is provided."""
         if precision is not None:
             if type(precision) is not int:
@@ -1151,7 +1279,7 @@ class SimBasics(object, metaclass=SimType):
                                                                 fill_value=None, axis=axis)
         return self._arithmethic_operation(other, operation=operation, level=level, fill_value=None, axis=axis)
 
-    def eq(self, other, axis=0, level=None, precision=None):
+    def eq(self, other, axis=None, level=None, precision=None):
         """Flexible equality comparison, unit-aware equivalent of ``self == other``.
 
         Unlike ``pandas.DataFrame.eq``/``Series.eq`` (which compare raw
@@ -1161,23 +1289,23 @@ class SimBasics(object, metaclass=SimType):
         """
         return self._compare(other, '==', level=level, axis=axis, precision=precision)
 
-    def ne(self, other, axis=0, level=None, precision=None):
+    def ne(self, other, axis=None, level=None, precision=None):
         """Flexible inequality comparison, unit-aware equivalent of ``self != other``."""
         return self._compare(other, '!=', level=level, axis=axis, precision=precision)
 
-    def ge(self, other, axis=0, level=None, precision=None):
+    def ge(self, other, axis=None, level=None, precision=None):
         """Flexible ``>=`` comparison, unit-aware equivalent of ``self >= other``."""
         return self._compare(other, '>=', level=level, axis=axis, precision=precision)
 
-    def le(self, other, axis=0, level=None, precision=None):
+    def le(self, other, axis=None, level=None, precision=None):
         """Flexible ``<=`` comparison, unit-aware equivalent of ``self <= other``."""
         return self._compare(other, '<=', level=level, axis=axis, precision=precision)
 
-    def gt(self, other, axis=0, level=None, precision=None):
+    def gt(self, other, axis=None, level=None, precision=None):
         """Flexible ``>`` comparison, unit-aware equivalent of ``self > other``."""
         return self._compare(other, '>', level=level, axis=axis, precision=precision)
 
-    def lt(self, other, axis=0, level=None, precision=None):
+    def lt(self, other, axis=None, level=None, precision=None):
         """Flexible ``<`` comparison, unit-aware equivalent of ``self < other``."""
         return self._compare(other, '<', level=level, axis=axis, precision=precision)
 
@@ -1268,7 +1396,7 @@ class SimBasics(object, metaclass=SimType):
                 return self._by_item(lambda item: item.__rtruediv__(other))
             return self._reflected_operation(other, '/')
         else:
-            return self._reflected_division(other, '__rtruediv__')
+            return self._reflected_division(other, 'rtruediv')
 
     def __rfloordiv__(self, other):
         """Implement other // self (reflected floor division).
@@ -1282,14 +1410,14 @@ class SimBasics(object, metaclass=SimType):
                 return self._by_item(lambda item: item.__rfloordiv__(other))
             return self._reflected_operation(other, '//')
         else:
-            return self._reflected_division(other, '__rfloordiv__')
+            return self._reflected_division(other, 'rfloordiv')
 
     def _is_frame(self) -> bool:
         return isinstance(self, DataFrame)
 
-    def _reflected_division(self, other, method):
+    def _reflected_division(self, other, method, **kwargs):
         """Divide ``other``, that is not a Unit, by this object using the pandas ``method``."""
-        values = self._scale_percent(getattr(self._scale_percent(self.as_pandas(), -1), method)(other), 1)
+        values = self._scale_percent(getattr(self._scale_percent(self.as_pandas(), -1), method)(other, **kwargs), 1)
         params_ = self.inv().params_
         params_['reverse'] = False
         if isinstance(other, Series) and isinstance(self, Series):
@@ -1302,10 +1430,10 @@ class SimBasics(object, metaclass=SimType):
 
         When other is a unyts.Unit, perform modulo with unit assignment.
         """
-        params_ = self.params_
-        if hasattr(other, 'name') and type(other.name) is str:
-            params_['name'] = other.name
         if is_Unit(other):
+            params_ = self.params_
+            if hasattr(other, 'name') and type(other.name) is str:
+                params_['name'] = other.name
             if self._is_frame():
                 return self._by_column(lambda column: column.__rmod__(other))
             if type(self.units) is dict:
@@ -1315,8 +1443,42 @@ class SimBasics(object, metaclass=SimType):
             result = self._reflected_operation(other, '%')
             return self._class(data=result.as_pandas(), **params_)
         else:
-            params_['units'] = None
-            return self._class(data=self.as_pandas().__rmod__(other), **params_)
+            return self._reflected_modulo(other)
+
+    def _reflected_modulo(self, other, **kwargs):
+        """Return ``other % self``, where ``other`` is not a Unit."""
+        params_ = self.params_
+        if not self._is_frame() and type(getattr(other, 'name', None)) is str:
+            params_['name'] = other.name
+        params_['units'] = None
+        return self._class(data=self.as_pandas().rmod(other, **kwargs), **params_)
+
+    def __rpow__(self, other):
+        """Implement other ** self (reflected exponentiation)."""
+        if is_Unit(other):
+            if self._is_frame():
+                return self._by_column(lambda column: column.__rpow__(other))
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rpow__(other))
+            return self._reflected_operation(other, '**')
+        return self._reflected_power(other)
+
+    def _reflected_power(self, other, **kwargs):
+        """
+        Return ``other ** self``, where ``other`` is not a Unit. The result has
+        no units, unless the exponent has them: that is not a number.
+        """
+        def _unit(unit):
+            return None if _is_unitless(unit) or _is_ratio(unit) else _units_operation('dimensionless', unit, '**')
+        params_ = self.params_
+        params_['reverse'] = False
+        if self._is_frame():
+            params_['units'] = [_unit(unit) for unit in self._units_list()]
+        elif type(self.units) is dict:
+            params_['units'] = {item: _unit(unit) for item, unit in self.units.items()}
+        else:
+            params_['units'] = _unit(self.units)
+        return self._class(data=self._scale_percent(self.as_pandas(), -1).rpow(other, **kwargs), **params_)
 
     @staticmethod
     def _units_ratio(units_1, units_2):
