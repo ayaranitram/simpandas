@@ -26,7 +26,8 @@ from .basics import SimBasics
 from .common.helpers import clean_axis as _clean_axis, string_new_name as _string_new_name
 from .common.unit_operations import compatible as _compatible, is_ratio as _is_ratio, is_unitless as _is_unitless, operand_units as _operand_units, \
     unit_value as _unit_value, power_units as _power_units, units_operation as _units_operation, \
-    operate_ratios as _operate_ratios, ratio_units as _ratio_units, is_percent as _is_percent, by_hundred as _by_hundred
+    operate_ratios as _operate_ratios, ratio_units as _ratio_units, is_percent as _is_percent, by_hundred as _by_hundred, \
+    one_column as _one_column
 from .common.slope import slope as _slope
 from .common.daterelated import is_date_string, to_datetime
 from .indexer import _SimLocIndexer, _iSimLocIndexer
@@ -631,6 +632,7 @@ class SimSeries(SimBasics, Series):
         intersection_character = operation if intersection_character is None else intersection_character
         op_method = valid_operations[operation][0]
         op_label = valid_operations[operation][1]
+        requested_fill = None if fill_value is True else fill_value
         fill_value = valid_operations[operation][2] if fill_value is True else fill_value
 
         def _calculate(values, other_values):
@@ -683,6 +685,9 @@ class SimSeries(SimBasics, Series):
                                         print_conversion_path=self.verbose)
                     result = op_method(self_c, other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
                     params_['units'] = _units_operation(other.units, other.units, operation)
+                elif operation in ['+', '-'] and not any(
+                        _is_unitless(unit) or _is_ratio(unit) for unit in (self.units, other.units)):
+                    return self._side_by_side(other, operation, level=level, fill_value=requested_fill)
                 else:
                     result = _operate_ratios(_calculate, operation, self.as_pandas(), other.as_pandas(), self.units,
                                              other.units, params_['units'], filled=fill_value is not None)
@@ -763,6 +768,33 @@ class SimSeries(SimBasics, Series):
         self._reverse_ = False
         return self._class(data=result, **params_)
 
+    def _side_by_side(self, other, operation, level=None, fill_value=None):
+        """
+        Return a SimDataFrame with this SimSeries and ``other`` as columns: the
+        sum of two SimSeries whose units are not compatible, like the tuple
+        ``(4_m, 1_kg)`` that ``unyts`` returns for ``4_m + 1_kg``.
+
+        In a subtraction the values of ``other`` change their sign. The labels
+        of the index missing in one of them are NaN, unless ``fill_value`` is given.
+        """
+        from .frame import SimDataFrame
+        left, right = self.as_pandas().align(other.as_pandas(), level=level)
+        if fill_value is not None:
+            left, right = left.fillna(fill_value), right.fillna(fill_value)
+        columns = [(self.name, left, self.units), (other.name, -right if operation == '-' else right, other.units)]
+        params_ = self.params_
+        if self._reverse_:
+            columns = columns[::-1]
+        names = [i if name is None else name for i, (name, _, _) in enumerate(columns)]
+        if names[0] == names[1]:  # same suffixes as merge
+            names = [f'{names[0]}_x', f'{names[1]}_y']
+        data = DataFrame({i: values for i, (_, values, _) in enumerate(columns)})
+        data.columns = names
+        for key in ('name', 'dtype'):
+            params_.pop(key, None)
+        params_.update(units=[unit for _, _, unit in columns], reverse=False)
+        return SimDataFrame(data=data, **params_)
+
     def _power(self, exponent, calculate):
         """Return the values and the units of this SimSeries raised to ``exponent``, a pandas Series of numbers."""
         result = self._scale_percent(calculate(self._scale_percent(self.as_pandas(), -1), exponent), 1)
@@ -797,7 +829,7 @@ class SimSeries(SimBasics, Series):
                 operand = float(other_value)
             else:
                 operand = SimSeries([other_value], units=other_unit or 'dimensionless')
-            single = single._arithmethic_operation(operand, operation=operation, fill_value=fill_value)
+            single = _one_column(single._arithmethic_operation(operand, operation=operation, fill_value=fill_value))
             values.append(single.as_pandas().iloc[0])
             new_units[item] = single.units
         if len(set(new_units.values())) == 1:

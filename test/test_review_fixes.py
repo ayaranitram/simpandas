@@ -464,6 +464,79 @@ class TestScheduleModes(TestScheduleHistory):
         assert f'P1 OPEN {mode} 100 ' in path.read_text()
 
 
+class TestReciprocal:
+    def test_series(self):
+        series = SimSeries([50000., 10.], units='scf/stb', name='A')
+        check(series.reciprocal(), [0.00002, 0.1], 'stb/scf')
+        check(SimSeries([50.], units='%', name='A').reciprocal(), [200.], '%')
+        assert series.reciprocal().name == 'A'
+
+    def test_frame(self):
+        df = frame({'A': [4., 2.], 'B': [50., 10.]}, {'A': 'm/s', 'B': '%'})
+        for result in (df.reciprocal(), 1 / df, df.inv()):
+            assert values_of(result) == [[0.25, 200.], [0.5, 1000.]]
+            assert units_of(result) == {'A': 's/m', 'B': '%'}
+
+
+class TestSumOfDifferentQuantities:
+    @pytest.fixture
+    def length(self):
+        return SimSeries([4., 5.], units='m', name='L', index_units='days')
+
+    @pytest.fixture
+    def mass(self):
+        return SimSeries([1., 2.], units='kg', name='W', index_units='days')
+
+    @staticmethod
+    def check_frame(result, values, units_, index_units='days'):
+        assert type(result) is SimDataFrame
+        assert values_of(result) == values
+        assert units_of(result) == units_
+        assert result.index_units == index_units
+
+    def test_like_unyts(self, length, mass):
+        assert [str(part) for part in units(4, 'm') + units(1, 'kg')] == ['4_m', '1_kg']
+        self.check_frame(length + mass, [[4., 1.], [5., 2.]], {'L': 'm', 'W': 'kg'})
+
+    def test_subtraction(self, length, mass):
+        self.check_frame(length - mass, [[4., -1.], [5., -2.]], {'L': 'm', 'W': 'kg'})
+
+    def test_order_of_the_reflected_operators(self, length, mass):
+        self.check_frame(length.__radd__(mass), [[1., 4.], [2., 5.]], {'W': 'kg', 'L': 'm'})
+        self.check_frame(length.__rsub__(mass), [[1., -4.], [2., -5.]], {'W': 'kg', 'L': 'm'})
+
+    def test_names(self, length, mass):
+        assert list((length + mass.rename('L')).columns) == ['L_x', 'L_y']
+        assert list((SimSeries([1.], units='m') + SimSeries([1.], units='kg')).columns) == [0, 1]
+
+    @needs_new_unyts  # 1.0.1 converts a ratio to the swapped one
+    def test_swapped_ratios(self):
+        gor, ogr = SimSeries([10.], units='scf/stb', name='GOR'), SimSeries([1.], units='stb/scf', name='OGR')
+        self.check_frame(gor + ogr, [[10., 1.]], {'GOR': 'scf/stb', 'OGR': 'stb/scf'}, None)
+
+    def test_index(self, length):
+        hours = SimSeries([7., 8.], units='kg', name='W', index=[24., 48.], index_units='hours')
+        result = length + hours
+        assert list(result.index) == [0, 1, 2]
+        assert np.array_equal(values_of(result), [[4., np.nan], [5., 7.], [np.nan, 8.]], equal_nan=True)
+        assert values_of(length.add(hours, fill_value=0)) == [[4., 0.], [5., 7.], [0., 8.]]
+        assert values_of(length.sub(hours, fill_value=1)) == [[4., -1.], [5., -7.], [1., -8.]]
+
+    def test_same_quantity_is_still_a_series(self, length):
+        feet = SimSeries([1.], units='ft', name='F', index=[1], index_units='days')
+        check(length + feet, [4., 5.3048], 'm')
+        check(length + 1, [5., 6.], 'm')
+
+    def test_one_column_can_not_be_two(self, length, mass, lengths):
+        with pytest.raises(NotImplementedError, match='m and kg'):
+            lengths + mass
+        with pytest.raises(NotImplementedError, match='m and kg'):
+            lengths - frame({'A': [1., 2.]}, {'A': 'kg'})
+        by_item = SimSeries([1., 2.], index=['a', 'b'], units={'a': 'm', 'b': 'kg'})
+        with pytest.raises(NotImplementedError, match='m and kg'):
+            by_item + SimSeries([1., 2.], index=['a', 'b'], units='kg')
+
+
 def test_cmg_ton_is_the_short_one():
     from simpandas.readers.sr3 import _unit_from_dimensionality
     from simpandas.writers.sr3 import _UnitBook

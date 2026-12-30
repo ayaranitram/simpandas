@@ -276,11 +276,27 @@ Named arithmetic methods:
 object.  When `other` is a Sim object with convertible units, conversion is
 applied automatically before the operation.
 
+Two `SimSeries` with units that are not compatible can't be added into one: the
+result is a `SimDataFrame` with both as columns, like the tuple `(4_m, 1_kg)`
+that `unyts` returns for `4_m + 1_kg`. In a subtraction the second one changes
+its sign, and the labels of the index missing in one of them are `NaN`:
+
+```python
+length = SimSeries([4, 5], units='m', name='L')
+mass = SimSeries([1, 2], units='kg', name='W')
+length + mass   # columns L in m, and W in kg
+length - mass   # columns L in m, and W in kg with its sign changed
+```
+
+If a column of a `SimDataFrame` is not compatible with the other operand, the
+sum raises `NotImplementedError`.
+
 Unary helpers:
 
 ```python
 df.neg()   # element-wise negation (-df)
 df.inv()   # element-wise inversion (1/df), units inverted
+df.reciprocal()  # the same as df.inv(), as in unyts
 df.abs()   # element-wise |df|
 df.int()   # cast to int
 ```

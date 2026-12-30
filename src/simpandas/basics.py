@@ -648,6 +648,18 @@ class SimBasics(object, metaclass=SimType):
                                            else self.units.values())]
         return self._class(data=self._scale_percent(1 / self._scale_percent(self.as_pandas(), -1), 1), **params_)
 
+    def reciprocal(self):
+        """Return the reciprocal of the values and their units, the same as ``1 / self`` and ``self.inv()``.
+
+        The ``unyts`` units have the same method.
+
+        Returns
+        -------
+        SimSeries or SimDataFrame
+            50000 scf/stb are 0.00002 stb/scf.
+        """
+        return self.inv()
+
     def neg(self):
         """Return the negation of this object.
 
@@ -1046,11 +1058,11 @@ class SimBasics(object, metaclass=SimType):
 
     def __add__(self, other):
         """Implement self + other."""
-        return self._arithmethic_operation(other, operation='+', fill_value=self._alignment_fill(other, 0))
+        return self._arithmethic_operation(other, operation='+', fill_value=self._alignment_fill(other, True))
 
     def __sub__(self, other):
         """Implement self - other."""
-        return self._arithmethic_operation(other, operation='-', fill_value=self._alignment_fill(other, 0))
+        return self._arithmethic_operation(other, operation='-', fill_value=self._alignment_fill(other, True))
 
     def __mul__(self, other):
         """Implement self * other."""
@@ -2343,7 +2355,7 @@ Copy of input object, shifted.
             params_ = self.params_
             params_['index_name'] = self.index_name if self.index.name is None else self.index.name
             params_['index_units'] = units
-            if self.index.name in params_['units']:
+            if type(params_['units']) not in (str, type(None)) and self.index.name in params_['units']:
                 params_['units'][self.index.name] = units
             data = self.as_pandas().copy()
             data.index = self.index.to(units)

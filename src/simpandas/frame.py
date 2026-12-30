@@ -33,7 +33,7 @@ from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
 from .common.unit_operations import compatible as _compatible, is_ratio as _is_ratio, is_unitless as _is_unitless, \
     power_units as _power_units, set_method_units as _set_method_units, unit_value as _unit_value, ratio_units as _ratio_units, \
-    is_percent as _is_percent, by_hundred as _by_hundred
+    is_percent as _is_percent, by_hundred as _by_hundred, one_column as _one_column
 
 logging.basicConfig(level=logging.INFO)
 
@@ -1057,12 +1057,13 @@ class SimDataFrame(SimBasics, DataFrame):
 
             for col in other_i.columns:
                 if col in self_i.columns:
-                    result[col] = self_i[col]._arithmethic_operation(other_i[col],
-                                                                     operation=operation,
-                                                                     level=level,
-                                                                     fill_value=fill_value,
-                                                                     axis=0,
-                                                                     intersection_character=intersection_character)
+                    result[col] = _one_column(self_i[col]._arithmethic_operation(
+                        other_i[col],
+                        operation=operation,
+                        level=level,
+                        fill_value=fill_value,
+                        axis=0,
+                        intersection_character=intersection_character))
                 else:
                     not_fount += 1
                     # result[col] = other_i[col]
@@ -1206,7 +1207,7 @@ class SimDataFrame(SimBasics, DataFrame):
                 function = with_units[i] if isinstance(with_units, (list, tuple)) else with_units
                 column = SimSeries(values, units='dimensionless' if _is_unitless(unit) else unit,
                                    index_units=self.index_units, name_separator=self.name_separator)
-                result = function(column)
+                result = _one_column(function(column))
                 data.append(result.as_pandas())
                 new_units.append(None if _is_unitless(unit) and _is_unitless(result.units) else result.units)
         if operation in ['==', '!=', '>=', '<=', '>', '<']:

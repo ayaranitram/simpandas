@@ -10,7 +10,7 @@ result carries.
 __version__ = '0.1.0'
 __release__ = 20261229
 __all__ = ['is_unitless', 'is_ratio', 'is_percent', 'by_hundred', 'unit_value', 'compatible', 'power_units',
-           'units_operation', 'operand_units', 'operate_ratios', 'ratio_units', 'set_method_units']
+           'units_operation', 'operand_units', 'operate_ratios', 'ratio_units', 'set_method_units', 'one_column']
 
 import re
 from functools import lru_cache
@@ -160,6 +160,18 @@ def set_method_units(result, method):
         object.__setattr__(result, '_units_', {item: convert(unit) for item, unit in result.units.items()})
     else:
         object.__setattr__(result, '_units_', convert(result.units))
+    return result
+
+
+def one_column(result):
+    """
+    Return ``result``, the operation of one column or item, if it still is a
+    single one. Adding units that are not compatible returns two columns, that
+    can't replace the original one.
+    """
+    if result.ndim > 1:
+        raise NotImplementedError("Not possible to add or subtract columns with not compatible units: " +
+                                  " and ".join(str(unit) for unit in result._units_list()))
     return result
 
 

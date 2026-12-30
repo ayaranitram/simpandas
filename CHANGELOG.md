@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `reciprocal()` for `SimSeries` and `SimDataFrame`, the same as `1 / x` and `inv()`, to have the same method as the units of `unyts`.
+
 ### Changed
+- The sum of two `SimSeries` with units that are not compatible is a `SimDataFrame` with both as columns: `m + kg` has a column in `m` and other in `kg`, as `4_m + 1_kg` is `(4_m, 1_kg)` in `unyts`. In a subtraction the second column changes its sign. The values were added, with the units `m+kg`. In a `SimDataFrame` that sum raises `NotImplementedError`.
 - **Percentages are fractions in products, divisions and powers**: `4 m * 50%` is `2 m`, it was `200 m`, and `(50%) ** 2` is `25%`. It was already so when multiplying by `units(50, '%')`. Sums, comparisons, and products by a plain number (`50% * 2` is `100%`) are not affected. `prod`, `cumprod` and `var` follow the same rule.
 - `cumprod` has no units, because each row would have a different power of the original ones.
 - `write_schedule` raises an error for a history that `WCONHIST` can't represent (only liquid, reservoir volume or THP). The rates were lost without any message.
@@ -21,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `prod` ignores the missing values in the power of the units, and raises every part of a compound unit. `rms(axis=1)` calculates the square root and has units.
 - `slope` has the units of the values by the units of the index, by day if the index are dates.
 - `integrate` with a decimal index.
+- `index_to`, and the operations of two `SimSeries` with the index in different units, when the index has no name.
 - `write_schedule` with a dictionary of units compares the gas-oil ratio in those units.
 - `SimDataFrame` operators with a unit value (`df + units(1, 'ft')`) or with a `SimSeries` convert the operand to the units of each column, combine the units of products and divisions, and raise when the units are not compatible, as `SimSeries` does. Previously the units were ignored.
 - Products and divisions such as `m * ft2` convert the second operand to `m2`. The conversion factor was not raised to the power of the unit.
