@@ -52,18 +52,30 @@ _INJECTION = {
 _INJECTED = {'WWIR': 'WATER', 'WGIR': 'GAS', 'WOIR': 'OIL'}
 _PRODUCED = ('WOPR', 'WWPR', 'WGPR', 'WLPR', 'WVPR', 'WWGPR', 'WNPR', 'WNLPR')
 _PRODUCER_MODES = ('ORAT', 'WRAT', 'GRAT', 'LRAT', 'RESV', 'BHP', 'THP', 'GRUP', 'CRAT', 'WGRA', 'NGL', 'NONE')
+_HISTORY_MODES = ('ORAT', 'WRAT', 'GRAT', 'LRAT', 'CRAT', 'RESV', 'BHP', 'WGRA', 'NGL')  # item 3 of WCONHIST
 _INJECTOR_MODES = ('RATE', 'RESV', 'BHP', 'THP', 'GRUP')
+
+
+def _gor_criterion(units):
+    """Return the gas-oil ratio of 10 Mscf/stb in the units {vector: unit} written for a well."""
+    def factor(vector, field_unit):
+        unit = units.get(vector, units.get(vector + 'H'))
+        if _is_unitless(unit) or not _compatible(field_unit, unit):
+            return 1.0
+        return float(_converter(1.0, field_unit, unit, print_conversion_path=False))
+    return _GOR_CRITERIA['FIELD'] * factor('WGPR', 'Mscf/day') / factor('WOPR', 'stb/day')
 
 
 def _well_vectors(sdf, units, by_system):
     """
     Return a dictionary {well: {vector: values}} with the values converted to
-    the units of the simulator. The history vectors keep their final H.
+    the units of the simulator, and another one {well: {vector: unit}}. The
+    history vectors keep their final H.
     """
     separator = getattr(sdf, 'name_separator', None) or ':'
     data = sdf.as_pandas()
     units_list = sdf._units_list()
-    wells = OrderedDict()
+    wells, wells_units = OrderedDict(), {}
     for i, column in enumerate(data.columns):
         vector, found, well = str(column).partition(separator)
         base = vector[:-1] if vector.endswith('H') else vector
@@ -79,8 +91,9 @@ def _well_vectors(sdf, units, by_system):
                 if not _compatible(unit, target):
                     raise ValueError(f"The units of '{column}', {unit}, can't be converted to {target}.")
                 values = _converter(values, unit, target, print_conversion_path=False)
+            wells_units.setdefault(well, {})[vector] = unit if target is None else target
         wells.setdefault(well, OrderedDict())[vector] = np.asarray(values)
-    return wells
+    return wells, wells_units
 
 
 def _is_nonzero(value):
@@ -113,8 +126,11 @@ def _record(well, items):
     return ' ' + ' '.join(fields) + ' /'
 
 
-def _producer_mode(row, gor_criteria):
-    """Select the rate to control the well: the main fluid, or the pressure if there are no rates."""
+def _producer_mode(row, gor_criteria, history=False):
+    """
+    Select the rate to control the well: the main fluid, or the pressure if there are no rates.
+    The wells with history can't be controlled by THP.
+    """
     oil, gas, water = (row.get(name) for name in ('WOPR', 'WGPR', 'WWPR'))
     if _is_nonzero(oil) and not (_is_nonzero(gas) and gas >= oil * gor_criteria):
         return 'ORAT'
@@ -128,9 +144,25 @@ def _producer_mode(row, gor_criteria):
     # there are no rates, or all of them are zero
     for name, mode in (('WOPR', 'ORAT'), ('WGPR', 'GRAT'), ('WWPR', 'WRAT'), ('WLPR', 'LRAT'), ('WVPR', 'RESV'),
                        ('WBHP', 'BHP'), ('WTHP', 'THP')):
-        if name in row and not pd.isna(row[name]):
+        if name in row and not pd.isna(row[name]) and not (history and mode == 'THP'):
             return mode
     return 'ORAT'
+
+
+def _check_history(well, vectors):
+    """WCONHIST has only oil, water and gas rates, and pressures: don't lose other rates without a message."""
+    def has_values(*names):
+        return any(name + 'H' in vectors and not pd.isna(vectors[name + 'H']).all() for name in names)
+
+    lost = [name + 'H' for name in ('WLPR', 'WVPR') if has_values(name)]
+    if has_values('WOPR', 'WWPR', 'WGPR') or has_values(*_INJECTED):
+        return
+    if lost:
+        raise ValueError(f"The history of the well '{well}' has only {' and '.join(lost)}, that can't be written to "
+                         "WCONHIST: provide WOPRH, WWPRH or WGPRH, or remove the final H to write WCONPROD.")
+    if has_values('WTHP') and not has_values('WBHP') and not any(name in vectors for name in ('WBHP', 'WCTRL')):
+        raise ValueError(f"The history of the well '{well}' has only WTHPH, and WCONHIST can't be controlled by THP: "
+                         "provide a rate or WBHPH, or remove the final H to write WCONPROD.")
 
 
 def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, dates_first=True):
@@ -138,7 +170,7 @@ def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, d
     Export the well vectors of a SimDataFrame as an Eclipse style schedule file.
 
     The producers are written to WCONHIST and the injectors to WCONINJH if
-    the SimDataFrame has history vectors (WOPRH, WWIRH, ...), otherwise to
+    the well has history vectors (WOPRH, WWIRH, ...), otherwise to
     WCONPROD and WCONINJE. The columns must be named as summary vectors,
     like `WOPR:WELL`. Any other column is ignored.
 
@@ -200,7 +232,7 @@ def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, d
         if not _is_unitless(sdf.index_units) and _compatible(sdf.index_units, time_units):
             times = np.asarray(_converter(times, sdf.index_units, time_units, print_conversion_path=False))
 
-    wells = _well_vectors(sdf, units, by_system)
+    wells, wells_units = _well_vectors(sdf, units, by_system)
     if len(wells) == 0:
         raise ValueError("There are no well vectors, like 'WOPR:WELL', to write.")
 
@@ -209,18 +241,31 @@ def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, d
         return {(name[:-1] if name.endswith('H') else name): values for name, values in vectors.items()
                 if name == 'WCTRL' or name.endswith('H') == history}
 
+    def has_history(vectors):
+        """True if the well has any history rate, or if it does not have simulated vectors."""
+        rates = _PRODUCED + tuple(_INJECTED)
+        return any(name.endswith('H') and name[:-1] in rates and not pd.isna(values).all()
+                   for name, values in vectors.items()) or \
+            all(name.endswith('H') or name == 'WCTRL' for name in vectors)
+
+    history_wells = {well: has_history(vectors) for well, vectors in wells.items()}
+    for well, vectors in wells.items():
+        if history_wells[well]:
+            _check_history(well, vectors)
+    # the units may be different for each well only if they are not the ones of a system
+    gor_criteria = {well: _GOR_CRITERIA[system] if by_system else _gor_criterion(wells_units.get(well, {}))
+                    for well in wells}
     last = {}  # the last keyword and fluid used for each well, for the rows where all the rates are zero
 
     def well_record(well, vectors, i):
-        best = None
-        for history in (True, False):
-            row = {name: values[i] for name, values in rows_of(vectors, history).items()}
-            count = sum(1 for name, value in row.items() if name != 'WCTRL' and not pd.isna(value))
-            if count > 0 and (best is None or count > best[0]):
-                best = (count, history, row)
-        if best is None:
+        history = history_wells[well]
+        row = {name: values[i] for name, values in rows_of(vectors, history).items()}
+        if all(name == 'WCTRL' or pd.isna(value) for name, value in row.items()):
             return None
-        _, history, row = best
+        if history:  # the simulated pressures are used only if there are no history ones
+            for name in ('WBHP', 'WTHP'):
+                if name not in row and name in vectors:
+                    row[name] = vectors[name][i]
         mode = row.pop('WCTRL', None)
         if mode is None or pd.isna(mode):
             mode = ControlMode.get(well) if isinstance(ControlMode, dict) else ControlMode
@@ -245,6 +290,9 @@ def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, d
         last[well] = fluid
 
         if fluid is None:
+            if history and mode not in _HISTORY_MODES and not any(
+                    name in row and not pd.isna(row[name]) for name in _PRODUCED + ('WBHP',)):
+                return None  # there is nothing to control the well: the previous record remains
             keyword = 'WCONHIST' if history else 'WCONPROD'
             items = {}
             for name, position in _PRODUCTION[keyword].items():
@@ -252,7 +300,8 @@ def write_schedule(self, path, units='FIELD', ControlMode=None, ShutStop=None, d
                     items[position] = row[name]
             has_rates = any(name in row and not pd.isna(row[name]) for name in _PRODUCED)
             items[2] = 'OPEN' if produced or not has_rates else ShutStop
-            items[3] = mode if mode in _PRODUCER_MODES else _producer_mode(row, _GOR_CRITERIA[system])
+            valid_modes = _HISTORY_MODES if history else _PRODUCER_MODES
+            items[3] = mode if mode in valid_modes else _producer_mode(row, gor_criteria[well], history)
         else:
             keyword = 'WCONINJH' if history else 'WCONINJE'
             positions = _INJECTION[keyword]

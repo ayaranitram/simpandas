@@ -11,7 +11,7 @@ __all__ = ['SimBasics']
 
 import fnmatch
 import logging
-from pandas import DataFrame, DatetimeIndex, MultiIndex, Series, to_datetime, date_range
+from pandas import DataFrame, DatetimeIndex, MultiIndex, Series, concat, to_datetime, date_range
 from numpy import array, nan, log as np_log, log2 as np_log2, log10 as np_log10, append as np_append, diff as np_diff, \
     minimum as np_minimum, maximum as np_maximum, cumsum as np_cumsum
 from sys import getsizeof
@@ -26,7 +26,9 @@ from .common.math import znorm as _znorm, minmaxnorm as _minmaxnorm, jitter as _
 from .common.renamer import right as _right, left as _left, common_rename as _common_rename
 from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
-from .common.unit_operations import is_unitless as _is_unitless, set_method_units as _set_method_units
+from .common.unit_operations import is_ratio as _is_ratio, is_unitless as _is_unitless, \
+    set_method_units as _set_method_units, compatible as _compatible, is_percent as _is_percent, by_hundred as _by_hundred, \
+    unit_value as _unit_value, ratio_units as _ratio_units
 
 logging.basicConfig(level=logging.INFO)
 
@@ -95,11 +97,14 @@ class SimBasics(object, metaclass=SimType):
             object.__setattr__(self, '_transposed_', False)
         return self._transposed_
 
-    def _rewrap(self, result):
+    def _rewrap(self, result, axis=0):
         """Wrap a pandas result back into the appropriate Sim type with metadata.
 
         Handles DataFrame -> SimDataFrame, Series -> SimSeries, and passes
         through scalars and other types unchanged.
+
+        ``axis`` is the one used to calculate a Series: 0 if it has one value
+        per column, 1 if it has one value per row.
         """
         import pandas as pd
         from .frame import SimDataFrame
@@ -116,7 +121,8 @@ class SimBasics(object, metaclass=SimType):
             return wrapped
         if isinstance(result, pd.Series):
             params = self.params_.copy()
-            if self._is_frame() and result.name not in self.columns and len(result) > 0 and \
+            if self._is_frame() and axis in (0, 'index', 'rows') and \
+                    result.name not in self.columns and len(result) > 0 and \
                     all(label in self.columns for label in result.index):
                 # one value per column, as returned by the aggregations: each one keeps the units of its column
                 column_units = dict(zip(self.columns, self._units_list()))
@@ -138,6 +144,30 @@ class SimBasics(object, metaclass=SimType):
                 del params['name']
             return SimSeries(data=result, **params)
         return result
+
+    def _scale_percent(self, values, power):
+        """
+        Multiply by 100 raised to ``power`` the part of ``values`` that corresponds
+        to a percentage in this object: -1 to get fractions, and 1 for percentages.
+
+        ``values`` is a pandas object with the columns of this frame or the
+        index of this series, or a single value.
+        """
+        if self._is_frame():
+            columns = [i for i, unit in enumerate(self._units_list()) if _is_percent(unit)]
+            if len(columns) == 0:
+                return values
+            if isinstance(values, DataFrame):
+                return concat([_by_hundred(values.iloc[:, i], power) if i in columns else values.iloc[:, i]
+                               for i in range(len(values.columns))], axis=1)
+            return Series([_by_hundred(value, power) if i in columns else value for i, value in enumerate(values)],
+                          index=values.index, name=values.name)
+        if type(self.units) is dict:
+            if isinstance(values, Series) and any(_is_percent(unit) for unit in self.units.values()):
+                return Series([_by_hundred(value, power) if _is_percent(self.units.get(item)) else value
+                               for item, value in values.items()], index=values.index, name=values.name)
+            return values
+        return _by_hundred(values, power) if _is_percent(self.units) else values
 
     def _reverse(self):
         """Return a copy of this object with the ``_reverse_`` flag toggled.
@@ -311,7 +341,7 @@ class SimBasics(object, metaclass=SimType):
     def apply(self, func, axis=0, raw=False, result_type=None, args=(), **kwargs):
         """Apply a function along an axis of the DataFrame/Series, preserving units."""
         return self._rewrap(self.as_pandas().apply(func, axis=axis, raw=raw,
-                                                   result_type=result_type, args=args, **kwargs))
+                                                   result_type=result_type, args=args, **kwargs), axis=axis)
 
     def transform(self, func, axis=0, *args, **kwargs):
         """Call func on self producing a same-shaped object, preserving units."""
@@ -354,25 +384,37 @@ class SimBasics(object, metaclass=SimType):
         return self._rewrap(self.as_pandas().cummin(axis=axis, skipna=skipna, *args, **kwargs))
 
     def cumprod(self, axis=0, skipna=True, *args, **kwargs):
-        """Return cumulative product, preserving units."""
-        return self._rewrap(self.as_pandas().cumprod(axis=axis, skipna=skipna, *args, **kwargs))
+        """Return cumulative product. It has no units, because each item has a different power of the original ones."""
+        values = self._scale_percent(self.as_pandas(), -1).cumprod(axis=axis, skipna=skipna, *args, **kwargs)
+        result = self._rewrap(self._scale_percent(values, 1))
+
+        def convert(unit):
+            return unit if _is_unitless(unit) or _is_ratio(unit) else None
+
+        if self._is_frame():
+            result.set_units([convert(unit) for unit in self._units_list()])
+        elif type(self.units) is dict:
+            object.__setattr__(result, '_units_', {item: convert(unit) for item, unit in self.units.items()})
+        else:
+            object.__setattr__(result, '_units_', convert(self.units))
+        return result
 
     def skew(self, axis=0, skipna=True, numeric_only=False, **kwargs):
         """Return unbiased skew, preserving wrapper type."""
         return _set_method_units(self._rewrap(self.as_pandas().skew(axis=axis, skipna=skipna,
-                                                  numeric_only=numeric_only, **kwargs)), 'skew')
+                                                  numeric_only=numeric_only, **kwargs), axis=axis), 'skew')
 
     def kurtosis(self, axis=0, skipna=True, numeric_only=False, **kwargs):
         """Return unbiased kurtosis, preserving wrapper type."""
         return _set_method_units(self._rewrap(self.as_pandas().kurtosis(axis=axis, skipna=skipna,
-                                                      numeric_only=numeric_only, **kwargs)), 'kurtosis')
+                                                      numeric_only=numeric_only, **kwargs), axis=axis), 'kurtosis')
 
     kurt = kurtosis
 
     def sem(self, axis=0, skipna=True, ddof=1, numeric_only=False, **kwargs):
         """Return unbiased standard error of the mean, preserving wrapper type."""
         return self._rewrap(self.as_pandas().sem(axis=axis, skipna=skipna, ddof=ddof,
-                                                 numeric_only=numeric_only, **kwargs))
+                                                 numeric_only=numeric_only, **kwargs), axis=axis)
 
     def all(self, axis=0, bool_only=False, skipna=True, **kwargs):
         """Return whether every element is True, unitless (boolean result).
@@ -495,7 +537,7 @@ class SimBasics(object, metaclass=SimType):
         """Count number of distinct elements."""
         if not self._is_frame():
             return self.as_pandas().nunique(dropna=dropna)
-        return _set_method_units(self._rewrap(self.as_pandas().nunique(axis=axis, dropna=dropna)), 'nunique')
+        return _set_method_units(self._rewrap(self.as_pandas().nunique(axis=axis, dropna=dropna), axis=axis), 'nunique')
 
     def astype(self, dtype, copy=True, errors='raise'):
         """Cast to a specified dtype, preserving units."""
@@ -598,11 +640,13 @@ class SimBasics(object, metaclass=SimType):
         params_ = self.params_
         if type(self.units) is str:
             params_['units'] = _unit_inverse(self.units)
+        elif type(self.units) is dict and not self._is_frame():
+            params_['units'] = {k: _unit_inverse(v) if v is not None else None for k, v in self.units.items()}
         elif isinstance(self.units, (dict, ColumnUnits)):
             params_['units'] = [_unit_inverse(v) if v is not None else None
                                  for v in (self.units.to_list() if isinstance(self.units, ColumnUnits)
                                            else self.units.values())]
-        return self._class(data=1 / self.as_pandas(), **params_)
+        return self._class(data=self._scale_percent(1 / self._scale_percent(self.as_pandas(), -1), 1), **params_)
 
     def neg(self):
         """Return the negation of this object.
@@ -1117,8 +1161,10 @@ class SimBasics(object, metaclass=SimType):
         if is_Unit(other):
             if self._is_frame():
                 return self._by_column(lambda column: column.__radd__(other), lambda values: other.value + values)
-            if _convertible(self.units, other.units):
-                return self.to(other.units)._reverse().__add__(other)
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__radd__(other))
+            if _compatible(self.units, other.units) or _is_unitless(self.units):
+                return self._reflected_operation(other, '+')
             else:
                 raise NotImplementedError("Addition of SimSeries with not convertible Unyts is not implemented.")
         return self._reverse().__add__(other)
@@ -1131,11 +1177,32 @@ class SimBasics(object, metaclass=SimType):
         if is_Unit(other):
             if self._is_frame():
                 return self._by_column(lambda column: column.__rsub__(other), lambda values: other.value - values)
-            if _convertible(self.units, other.units):
-                return self.to(other.units).__neg__()._reverse().add(other, intersection_character='-')
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rsub__(other))
+            if _compatible(self.units, other.units) or _is_unitless(self.units):
+                return self._reflected_operation(other, '-')
             else:
                 raise NotImplementedError("Subtraction of SimSeries with not convertible Unyts is not implemented.")
         return self.__neg__()._reverse().add(other, intersection_character='-')
+
+    def _reflected_operation(self, other, operation):
+        """
+        Calculate ``other operation self``, where ``other`` is a Unit and this is
+        a SimSeries, following the same rules as the operations of two SimSeries.
+        """
+        params_ = self.params_
+        params_['reverse'] = False
+        params_['units'] = 'dimensionless' if _is_unitless(other.units) else other.units
+        operand = self._class(data=Series(_unit_value(other, other.units), index=self.index), **params_)
+        second = self
+        if _is_unitless(self.units):
+            params_['units'] = 'dimensionless'
+            second = self._class(data=self.as_pandas(), **params_)
+        result = operand._arithmethic_operation(second, operation=operation)
+        if operation in ('+', '-', '%') and _is_unitless(self.units):
+            result = self._class(data=result.as_pandas(), **{**params_, 'units': other.units})
+        result.name = self.name
+        return result
 
     def __rmul__(self, other):
         """Implement other * self (reflected multiplication).
@@ -1145,7 +1212,9 @@ class SimBasics(object, metaclass=SimType):
         if is_Unit(other):
             if self._is_frame():
                 return self._by_column(lambda column: column.__rmul__(other))
-            return self.to(other.units)._reverse().__mul__(other)
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rmul__(other))
+            return self._reflected_operation(other, '*')
         else:
             return self._reverse().__mul__(other)
 
@@ -1157,13 +1226,11 @@ class SimBasics(object, metaclass=SimType):
         if is_Unit(other):
             if self._is_frame():
                 return self._by_column(lambda column: column.__rtruediv__(other))
-            if _is_unitless(self.units):
-                params_ = self.params_
-                params_['units'] = other.units
-                return self._class(data=self.as_pandas().__rtruediv__(other.value), **params_)
-            return self.to(other.units).inv()._reverse().mul(other, intersection_character='/')
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rtruediv__(other))
+            return self._reflected_operation(other, '/')
         else:
-            return self._reflected_division(other, self.as_pandas().__rtruediv__(other))
+            return self._reflected_division(other, '__rtruediv__')
 
     def __rfloordiv__(self, other):
         """Implement other // self (reflected floor division).
@@ -1173,18 +1240,18 @@ class SimBasics(object, metaclass=SimType):
         if is_Unit(other):
             if self._is_frame():
                 return self._by_column(lambda column: column.__rfloordiv__(other))
-            result = self.__rtruediv__(other)
-            params_ = result.params_
-            params_['reverse'] = False
-            return self._class(data=self.to(other.units).as_pandas().__rfloordiv__(other.value), **params_)
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rfloordiv__(other))
+            return self._reflected_operation(other, '//')
         else:
-            return self._reflected_division(other, self.as_pandas().__rfloordiv__(other))
+            return self._reflected_division(other, '__rfloordiv__')
 
     def _is_frame(self) -> bool:
         return isinstance(self, DataFrame)
 
-    def _reflected_division(self, other, values):
-        """Wrap ``values``, the result of dividing ``other`` by this object."""
+    def _reflected_division(self, other, method):
+        """Divide ``other``, that is not a Unit, by this object using the pandas ``method``."""
+        values = self._scale_percent(getattr(self._scale_percent(self.as_pandas(), -1), method)(other), 1)
         params_ = self.inv().params_
         params_['reverse'] = False
         if isinstance(other, Series) and isinstance(self, Series):
@@ -1201,12 +1268,22 @@ class SimBasics(object, metaclass=SimType):
         if hasattr(other, 'name') and type(other.name) is str:
             params_['name'] = other.name
         if is_Unit(other):
+            if self._is_frame():
+                return self._by_column(lambda column: column.__rmod__(other))
+            if type(self.units) is dict:
+                return self._by_item(lambda item: item.__rmod__(other))
+            # like `series % unit`: the values are used without conversion if the units are not compatible
             params_['units'] = other.units
-            result = self.to(other.units).as_pandas().__rmod__(other.value)
-            return self._class(data=result, **params_)
+            result = self._reflected_operation(other, '%')
+            return self._class(data=result.as_pandas(), **params_)
         else:
             params_['units'] = None
             return self._class(data=self.as_pandas().__rmod__(other), **params_)
+
+    @staticmethod
+    def _units_ratio(units_1, units_2):
+        """Name the ratio of two units. If the second one is compound, m by stb/day is not m/stb/day."""
+        return _ratio_units(units_1, units_2) if any(c in units_2 for c in '*/') else units_1 + '/' + units_2
 
     def __matmul__(self, other):
         """Implement self @ other (matrix multiplication for units).
@@ -1217,9 +1294,9 @@ class SimBasics(object, metaclass=SimType):
             result = self.__truediv__(other.value)
             if other.units not in _unitless_names:
                 if type(self.units) is str:
-                    result.units = self.units + '/' + other.units
+                    result.units = self._units_ratio(self.units, other.units)
                 elif isinstance(self.units, (dict, ColumnUnits)):
-                    result.units = {k: (str(u) + '/' + other.units) for k, u in self.units.items()}
+                    result.units = {k: self._units_ratio(str(u), other.units) for k, u in self.units.items()}
             return result
         else:
             return super().__matmul__(other)
@@ -1233,9 +1310,9 @@ class SimBasics(object, metaclass=SimType):
             result = self.inv().__mul__(other.value)
             if other.units not in _unitless_names:
                 if type(self.units) is str:
-                    result.units = other.units + '/' + self.units
+                    result.units = self._units_ratio(other.units, self.units)
                 elif isinstance(self.units, (dict, ColumnUnits)):
-                    result.units = {k: (other.units + '/' + str(u)) for k, u in self.units.items()}
+                    result.units = {k: self._units_ratio(other.units, str(u)) for k, u in self.units.items()}
             return result
         else:
             return super().__rmatmul__(other)
@@ -3094,7 +3171,9 @@ Copy of input object, shifted.
             datetime_index = True
 
         if complete_index:
-            output = self.daily(agg=agg, datetime_index=True, by=by,
+            # the integral and the cumulative are calculated only once, after completing the days
+            daily_agg = 'mean' if agg[:3] == 'int' else 'sum' if agg[:3] == 'cum' else agg
+            output = self.daily(agg=daily_agg, datetime_index=True, by=by,
                                 complete_index=True, fillna_method=fillna_method, raise_by_error=raise_by_error)
         else:
             output = self
@@ -3270,7 +3349,9 @@ Copy of input object, shifted.
                 day = month
 
         if complete_index:
-            output = self.daily(agg=agg, datetime_index=True, by=by,
+            # the integral and the cumulative are calculated only once, after completing the days
+            daily_agg = 'mean' if agg[:3] == 'int' else 'sum' if agg[:3] == 'cum' else agg
+            output = self.daily(agg=daily_agg, datetime_index=True, by=by,
                                 complete_index=True, fillna_method=fillna_method, raise_by_error=raise_by_error)
         else:
             output = self
@@ -3352,6 +3433,7 @@ Copy of input object, shifted.
 
         method = method.lower().strip()
 
+        data = self.as_pandas()
         sl1 = slice(0, -1)
         sl2 = slice(1, len(self))
 
@@ -3387,14 +3469,14 @@ Copy of input object, shifted.
             dt_units = 'days'
 
         if method[0] in 't':
-            v_min = np_minimum(self.as_pandas()[sl1].set_index(self.index[sl2]), self.as_pandas()[sl2])
-            v_max = np_maximum(self.as_pandas()[sl1].set_index(self.index[sl2]), self.as_pandas()[sl2])
+            v_min = np_minimum(data.iloc[sl1].set_index(self.index[sl2]), data.iloc[sl2])
+            v_max = np_maximum(data.iloc[sl1].set_index(self.index[sl2]), data.iloc[sl2])
             cumulative = (dt * v_min.transpose()).transpose() + (dt * (v_max - v_min).transpose() / 2.0).transpose()
         elif method[0] in 'ac':
             if at == 'same':
-                cumulative = (dt * (self.as_pandas()[sl1]).transpose()).transpose()
+                cumulative = (dt * (data.iloc[sl1]).transpose()).transpose()
             if at == 'next':
-                cumulative = (dt * (self.as_pandas()[sl1].set_index(self.index[sl2])).transpose()).transpose()
+                cumulative = (dt * (data.iloc[sl1].set_index(self.index[sl2])).transpose()).transpose()
         elif method[0] in 'my':
             cumulative = (dt * self.as_pandas().transpose()).transpose()
 

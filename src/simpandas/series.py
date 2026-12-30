@@ -11,7 +11,7 @@ __all__ = ['SimSeries']
 
 import logging
 
-from pandas import Series, DataFrame, Index
+from pandas import Series, DataFrame, DatetimeIndex, Index
 from pandas.errors import IndexingError, InvalidIndexError
 from io import StringIO
 from shutil import get_terminal_size
@@ -20,11 +20,13 @@ import fnmatch
 import warnings
 from numbers import Number as _Number
 
-from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unit_base_power as _unit_base_power, unitless_names as _unitless_names, number, units, is_Unit, Unit
+from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unitless_names as _unitless_names, number, units, is_Unit, Unit
 
 from .basics import SimBasics
 from .common.helpers import clean_axis as _clean_axis, string_new_name as _string_new_name
-from .common.unit_operations import compatible as _compatible, is_unitless as _is_unitless, operand_units as _operand_units, power_units as _power_units, units_operation as _units_operation
+from .common.unit_operations import compatible as _compatible, is_ratio as _is_ratio, is_unitless as _is_unitless, operand_units as _operand_units, \
+    unit_value as _unit_value, power_units as _power_units, units_operation as _units_operation, \
+    operate_ratios as _operate_ratios, ratio_units as _ratio_units, is_percent as _is_percent, by_hundred as _by_hundred
 from .common.slope import slope as _slope
 from .common.daterelated import is_date_string, to_datetime
 from .indexer import _SimLocIndexer, _iSimLocIndexer
@@ -631,6 +633,13 @@ class SimSeries(SimBasics, Series):
         op_label = valid_operations[operation][1]
         fill_value = valid_operations[operation][2] if fill_value is True else fill_value
 
+        def _calculate(values, other_values):
+            return op_method(values, other_values, level=level, fill_value=fill_value, axis=axis)
+
+        # an exponent without units is a number
+        if operation in ['**', '^'] and is_Unit(other) and (_is_unitless(other.units) or _is_ratio(other.units)):
+            other = other.value
+
         # ensure self.index is SimIndex
         if not hasattr(self.index, 'units'):
             self.index = SimIndex(self.index, units=self.index_units)
@@ -657,48 +666,37 @@ class SimSeries(SimBasics, Series):
                 new_name = _string_new_name(
                     self._common_rename(other, intersection_character=intersection_character, return_names_dict_only=True),
                     intersection_character=intersection_character)
-                params_['units'] = _units_operation(self.units, other.units, operation)
-                other_units = _operand_units(self.units, other.units, operation)
-                if other_units == other.units:
-                    result = op_method(self.as_pandas(), other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
+                is_power = operation in ['**', '^'] and (_is_unitless(other.units) or _is_ratio(other.units))
+                if not is_power:
+                    params_['units'] = _units_operation(self.units, other.units, operation)
+                    other_units = _operand_units(self.units, other.units, operation)
+                if is_power:
+                    result, params_['units'] = self._power(_by_hundred(other.as_pandas(), -int(_is_percent(other.units))),
+                                                           _calculate)
                 elif other_units is not None:
-                    other_c = _converter(other.as_pandas(), other.units, other_units,
-                                         print_conversion_path=self.verbose)
-                    result = op_method(self.as_pandas(), other_c, level=level, fill_value=fill_value, axis=axis)
+                    other_c = other.as_pandas() if other_units == other.units else \
+                        _converter(other.as_pandas(), other.units, other_units, print_conversion_path=self.verbose)
+                    result = _operate_ratios(_calculate, operation, self.as_pandas(), other_c, self.units, other_units,
+                                             params_['units'], filled=fill_value is not None)
                 elif operation in ['+', '-', '%'] + _comparisons and _compatible(self.units, other.units):
                     self_c = _converter(self.as_pandas(), self.units, other.units,
                                         print_conversion_path=self.verbose)
                     result = op_method(self_c, other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
                     params_['units'] = _units_operation(other.units, other.units, operation)
                 else:
-                    result = op_method(self.as_pandas(), other.as_pandas(), level=level, fill_value=fill_value, axis=axis)
-                    if operation in _comparisons or _is_unitless(self.units) or _is_unitless(other.units):
-                        pass  # `_units_operation` already gave the right units
-                    elif type(self.units) is str and type(other.units) is str:
+                    result = _operate_ratios(_calculate, operation, self.as_pandas(), other.as_pandas(), self.units,
+                                             other.units, params_['units'], filled=fill_value is not None)
+                    if operation not in _comparisons + ['*', '/', '//'] and not any(
+                            _is_unitless(unit) or _is_ratio(unit) for unit in (self.units, other.units)):
                         params_['units'] = self.units + operation + other.units
-                    elif type(self.units) is dict and len(self.units) == 1 and type(other.units) is str:
-                        params_['units'] = self.get_units_string() + operation + other.units
-                    elif type(other.units) is dict and len(other.units) == 1 and type(self.units) is str:
-                        params_['units'] = self.units + operation + other.get_units_string()
-                    elif type(self.units) is dict and len(self.units) == 1 and type(other.units) is dict and len(
-                            other.units) == 1:
-                        params_['units'] = self.get_units_string() + operation + other.get_units_string()
-                    elif type(self.units) is dict and type(other.units) is dict:
-                        params_['units'] = self.units.copy()
-                        for k, u in other.units.items():
-                            if k in params_['units']:
-                                params_['units'][k] = params_['units'][k] + operation + u
-                            else:
-                                params_['units'][k] = u
-                    else:
-                        raise NotImplementedError(f'{op_label} of SimSeries with different units is not implemented.')
                 params_['name'] = new_name
                 result = self._class(data=result, **params_)
-            elif type(self.units) is dict and type(other.units) is dict:
-                result = self.to_SimDataFrame()._arithmethic_operation(other.to_SimDataFrame(), operation=operation,
-                                                                       level=level, fill_value=fill_value, axis=axis,
-                                                                       intersection_character=intersection_character
-                                                                       ).to_SimSeries()
+            elif type(self.units) is dict or type(other.units) is dict:
+                result, params_['units'] = self._operate_by_item(other, operation, fill_value)
+                if self.name is not None or other.name is not None:
+                    params_['name'] = _string_new_name(
+                        self._common_rename(other, intersection_character=intersection_character, return_names_dict_only=True),
+                        intersection_character=intersection_character)
             else:
                 raise NotImplementedError(f'not implemented operation for SimSeries with {self.units} and {other.units} type of units definition.')
 
@@ -713,28 +711,32 @@ class SimSeries(SimBasics, Series):
 
         # other is a plain number
         elif isinstance(other, _Number) and not isinstance(other, bool):
-            result = op_method(self.as_pandas(), other, level=level, fill_value=fill_value, axis=axis)
-            if operation in _comparisons:
-                params_['units'] = 'unitless'
-            elif operation in ['**', '^'] and not isinstance(other, complex):
+            if operation in ['**', '^'] and not isinstance(other, complex):
+                result = self._scale_percent(_calculate(self._scale_percent(self.as_pandas(), -1), other), 1)
                 if type(self.units) is str:
                     params_['units'] = _power_units(self.units, other)
                 elif type(self.units) is dict:
                     params_['units'] = {k: _power_units(u, other) for k, u in self.units.items()}
+            else:
+                result = _calculate(self.as_pandas(), other)
+                if operation in _comparisons:
+                    params_['units'] = 'unitless'
 
         # other is instance of unyts
         elif is_Unit(other):
             if type(self.units) is str:
-                if self._reverse_:
-                    params_['units'] = _units_operation(other.units, self.units, operation)
-                else:
-                    params_['units'] = _units_operation(self.units, other.units, operation)
+                params_['units'] = _units_operation(self.units, other.units, operation)
                 other_units = _operand_units(self.units, other.units, operation)
                 if other_units is not None:
-                    other_value = other.value if other_units == other.units else other.to(other_units).value
-                    result = op_method(self.as_pandas(), other_value, level=level, fill_value=fill_value, axis=axis)
+                    if operation in ['*', '/', '//']:
+                        other_value = other.value if other_units == other.units else other.to(other_units).value
+                        result = _operate_ratios(_calculate, operation, self.as_pandas(), other_value, self.units,
+                                                 other_units, params_['units'], is_fraction=True)
+                    else:
+                        result = _calculate(self.as_pandas(), _unit_value(other, other_units))
                 elif operation in _products:
-                    result = op_method(self.as_pandas(), other.value, level=level, fill_value=fill_value, axis=axis)
+                    result = _operate_ratios(_calculate, operation, self.as_pandas(), other.value, self.units,
+                                             other.units, params_['units'], is_fraction=True)
                 else:
                     raise NotImplementedError(op_label + " of SimSeries with not convertible Unyts is not implemented.")
             else:
@@ -745,7 +747,6 @@ class SimSeries(SimBasics, Series):
                     if _is_unitless(item_units.get(item)) and operation not in ['*', '/', '//']:
                         raise NotImplementedError(op_label + " of SimSeries with not convertible Unyts is not implemented.")
                     single = SimSeries([value], units=item_units.get(item) or 'dimensionless', name=self.name)
-                    single._reverse_ = self._reverse_
                     single = single._arithmethic_operation(other, operation=operation, fill_value=fill_value)
                     values.append(single.iloc[0] if not is_Unit(single.iloc[0]) else single.iloc[0].value)
                     new_units[item] = single.units
@@ -758,12 +759,61 @@ class SimSeries(SimBasics, Series):
         else:
             result = op_method(self.as_pandas(), other, level=level, fill_value=fill_value, axis=axis)
 
-        if operation == '//':
-            params_['dtype'] = result.dtype
-        else:
-            params_['dtype'] = self.dtype if result.astype(self.dtype).equals(result) else result.dtype
+        params_['dtype'] = result.dtype
         self._reverse_ = False
         return self._class(data=result, **params_)
+
+    def _power(self, exponent, calculate):
+        """Return the values and the units of this SimSeries raised to ``exponent``, a pandas Series of numbers."""
+        result = self._scale_percent(calculate(self._scale_percent(self.as_pandas(), -1), exponent), 1)
+        exponents = exponent.dropna().unique()
+        if _is_unitless(self.units) or _is_ratio(self.units):
+            return result, self.units
+        if len(exponents) == 1:
+            return result, _power_units(self.units, exponents[0])
+        if len(exponents) == 0 or not exponent.index.is_unique:
+            return result, None
+        return result, {item: None if power != power else _power_units(self.units, power)
+                        for item, power in exponent.reindex(result.index).items()}
+
+    def _item_unit(self, item):
+        """Return the unit of one item of the index."""
+        if type(self.units) is dict:
+            return self.units.get(item, self.units.get(self.name))
+        return self.units
+
+    def _operate_by_item(self, other, operation, fill_value=None):
+        """
+        Operate two SimSeries when at least one of them has a different unit for each item.
+        Returns the values and their units.
+        """
+        left, right = self.as_pandas().align(other.as_pandas())
+        values, new_units = [], {}
+        for item, value, other_value in zip(left.index, left, right):
+            unit = self._item_unit(item) if item in self.index else None
+            other_unit = other._item_unit(item) if item in other.index else None
+            single = SimSeries([value], units=unit or 'dimensionless')
+            if operation in ['**', '^'] and _is_unitless(other_unit):
+                operand = float(other_value)
+            else:
+                operand = SimSeries([other_value], units=other_unit or 'dimensionless')
+            single = single._arithmethic_operation(operand, operation=operation, fill_value=fill_value)
+            values.append(single.as_pandas().iloc[0])
+            new_units[item] = single.units
+        if len(set(new_units.values())) == 1:
+            new_units = list(new_units.values())[0]
+        return Series(values, index=left.index), new_units
+
+    def _by_item(self, function):
+        """Apply ``function`` to each item, as a SimSeries with its own unit, and join the results."""
+        results = {item: function(SimSeries([value], units=self._item_unit(item) or 'dimensionless'))
+                   for item, value in self.as_pandas().items()}
+        new_units = {item: result.units for item, result in results.items()}
+        params_ = self.params_
+        params_['reverse'] = False
+        params_['units'] = new_units if len(set(new_units.values())) > 1 else list(new_units.values())[0]
+        return self._class(data=Series([result.as_pandas().iloc[0] for result in results.values()],
+                                       index=self.index), **params_)
 
     def _logical_operation(self, other, operation:str=None, level=None, fill_value=None, axis=0, precision:int=None):
         if operation not in ['>', '<', '==', '<=', '>=', '!=']:
@@ -775,7 +825,7 @@ class SimSeries(SimBasics, Series):
                 return self._arithmethic_operation(other, operation=operation, level=level, fill_value=fill_value,
                                                    axis=axis)
             if is_Unit(other):
-                other = other.to(self.units).value if _compatible(other.units, self.units) else other.value
+                other = _unit_value(other, self.units) if _compatible(other.units, self.units) else other.value
             other = round(other, precision) if isinstance(other, _Number) else other.round(precision) \
                 if hasattr(other, 'round') else other
             rounded = self._class(data=self.as_pandas().round(precision), **self.params_)
@@ -1209,20 +1259,9 @@ class SimSeries(SimBasics, Series):
         return SimSeries(data=self.as_pandas().mode(**kwargs), **params_)
 
     def prod(self, axis=0, **kwargs):
-        unit_base, unit_power = _unit_base_power(self.get_UnitsString())
-        prod_units = unit_base
-        if unit_base in _unitless_names:
-            prod_units = unit_base
-        else:
-            parenthesis = False
-            for s in '*/+-':
-                if s in unit_base:
-                    parenthesis = True
-            if parenthesis:
-                prod_units = '(' + unit_base + ')' + str(unit_power * len(self))
-            else:
-                prod_units = unit_base + str(unit_power * len(self))
-        return units(self.as_pandas().prod(axis=axis, **kwargs), prod_units)
+        values = self._scale_percent(self.as_pandas(), -1)
+        return units(self._scale_percent(values.prod(axis=axis, **kwargs), 1),
+                     _power_units(self.get_UnitsString(), values.count()))
 
     def quantile(self, q=0.5, axis=0, **kwargs):
         return units(self.as_pandas().quantile(q, **kwargs), self.get_UnitsString())
@@ -1234,7 +1273,8 @@ class SimSeries(SimBasics, Series):
         return units(self.as_pandas().std(axis=axis, **kwargs), self.get_UnitsString())
 
     def var(self, axis=0, **kwargs):
-        return units(self.as_pandas().var(axis=axis, **kwargs), _power_units(self.get_UnitsString(), 2))
+        return units(self._scale_percent(self.as_pandas().var(axis=axis, **kwargs), -1),
+                     _power_units(self.get_UnitsString(), 2))
 
     def round(self, decimals=0, **kwargs):
         return self._class(data=self.as_pandas().round(decimals=decimals, **kwargs), **self.params_)
@@ -1641,16 +1681,18 @@ class SimSeries(SimBasics, Series):
         if window is None and x is not None and y is None:
             window, x = x, None
         params_ = self.params_
-        if self.name is not None and len(str(self.get_units(self.name))) == 1 and self.index_units is not None:
-            unit_val = self.get_units(self.name)
-            if isinstance(unit_val, dict):
-                unit_val = unit_val.get(self.name)
-            if type(params_['units']) is dict:
-                params_['units'][self.name] = str(unit_val) + '/' + str(self.index_units)
-            else:
-                params_['units'] = str(unit_val) + '/' + str(self.index_units)
-        params_['name'] = 'slope_of_' + (self.name)
-        slope_series= _slope(df=self, x=x, y=y, window=window, slope=slope, intercept=intercept)
+        params_['name'] = ('slope_of_' if slope else 'intercept_of_') + str(self.name)
+        series = self
+        if slope and not intercept and type(self.units) is str:
+            x_units = 'days' if isinstance(self.index, DatetimeIndex) else self.index_units
+            unit = self.units
+            if unit != x_units and not _is_unitless(unit) and not _is_unitless(x_units) and _compatible(unit, x_units):
+                # the slope of a length against another length has no units only if both are in the same units
+                series, unit = self.to(x_units), x_units
+            params_['units'] = _ratio_units(unit, x_units)
+        slope_series = _slope(df=series, x=x, y=y, window=window, slope=slope, intercept=intercept)
+        if slope and intercept:  # the coefficients as provided by numpy.polyfit
+            return slope_series
         return SimSeries(data=slope_series, index=self.index, **params_)
 
     def sort_values(self, axis=0, ascending=True, inplace=False, kind='quicksort',

@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from simpandas.common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter
-from simpandas.readers.sr3 import _unit_from_dimensionality, _COMPONENT_VAR_RE, _DEFAULT_CATEGORIES
+from simpandas.readers.sr3 import _unit_from_dimensionality, _CMG_UNITS, _COMPONENT_VAR_RE, _DEFAULT_CATEGORIES
 from simpandas.writers import _sr3_catalog as _cat
 
 log = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ class _UnitBook:
 
     def _match(self, unit):
         for idx, _dim, _internal, output in self.rows:
-            if output == unit:
+            if _CMG_UNITS.get(output, output) == unit or (output, unit) == ('long-ton', 'ton'):
                 return idx
         return None
 
@@ -187,8 +187,9 @@ class _UnitBook:
             if i_num is not None and i_den is not None:
                 return '%d|-%d|' % (i_num, i_den), unit
         new_idx = max(r[0] for r in self.rows) + 1
-        self.rows.append([new_idx, 'Custom: %s' % unit, unit, unit])
-        self.conversions.append((new_idx, unit, 1.0, 0.0))
+        cmg_unit = 'long-ton' if unit == 'ton' else unit  # for CMG ton is the short one
+        self.rows.append([new_idx, 'Custom: %s' % cmg_unit, cmg_unit, cmg_unit])
+        self.conversions.append((new_idx, cmg_unit, 1.0, 0.0))
         log.warning("Unit '%s' has no CMG dimensionality; written as custom dimension %d.", unit, new_idx)
         return '%d|' % new_idx, unit
 

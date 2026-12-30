@@ -94,6 +94,10 @@ def _parse_dimensionality(code):
     return parsed
 
 
+# names used by CMG for other units in unyts: its ton is the short one
+_CMG_UNITS = {'ton': 'USton'}
+
+
 def _unit_from_dimensionality(dim_code, units_by_index):
     """Resolve a dimensionality code like '11|-13|' into a unit string (or None)."""
     unit = None
@@ -101,6 +105,7 @@ def _unit_from_dimensionality(dim_code, units_by_index):
         factor = units_by_index.get(idx)
         if not factor:
             continue
+        factor = _CMG_UNITS.get(factor, factor)
         if unit is None:
             unit = factor if sign > 0 else _unit_inverse(factor)
         elif sign > 0:

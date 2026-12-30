@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Percentages are fractions in products, divisions and powers**: `4 m * 50%` is `2 m`, it was `200 m`, and `(50%) ** 2` is `25%`. It was already so when multiplying by `units(50, '%')`. Sums, comparisons, and products by a plain number (`50% * 2` is `100%`) are not affected. `prod`, `cumprod` and `var` follow the same rule.
+- `cumprod` has no units, because each row would have a different power of the original ones.
+- `write_schedule` raises an error for a history that `WCONHIST` can't represent (only liquid, reservoir volume or THP). The rates were lost without any message.
+- `read_sr3` returns the `ton` of CMG as `USton`, the short ton. It was understood as the long ton, 12% heavier, when converting it.
+
 ### Fixed
 #### Units in calculations
+- A `unyts` value operated with a `SimSeries` (`units(30, 'm') * series`) follows the same rules as two `SimSeries`: the values are converted, also for reciprocal units like `1/day`, and volume and mass are not added.
+- Units of the division by a compound unit: `m` divided by `stb/day` is not `m/stb/day`, and `stb` divided by `stb/day` is `day`.
+- An exponent without units, `series ** units(2, 'dimensionless')`, gives `m2` and not `m^dimensionless`.
+- `prod` ignores the missing values in the power of the units, and raises every part of a compound unit. `rms(axis=1)` calculates the square root and has units.
+- `slope` has the units of the values by the units of the index, by day if the index are dates.
+- `integrate` with a decimal index.
+- `write_schedule` with a dictionary of units compares the gas-oil ratio in those units.
 - `SimDataFrame` operators with a unit value (`df + units(1, 'ft')`) or with a `SimSeries` convert the operand to the units of each column, combine the units of products and divisions, and raise when the units are not compatible, as `SimSeries` does. Previously the units were ignored.
 - Products and divisions such as `m * ft2` convert the second operand to `m2`. The conversion factor was not raised to the power of the unit.
 - `**` with a number raises the units to that power (`m ** 2` is `m2`).

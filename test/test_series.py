@@ -884,8 +884,8 @@ def test_series_legacy():
     test = y // ss2
     expected = y.value // ss2.to_numpy()
     assert (test == expected).all()
-    assert test.name == 'length'
-    assert test.units == y.units
+    assert test.name == ss2.name
+    assert test.units == 'dimensionless'
 
     test = ss2 // i
     expected = ss2.to_numpy() // (i.value / 12 / 3)
@@ -894,10 +894,10 @@ def test_series_legacy():
     assert test.units == 'dimensionless'
 
     test = i // ss2
-    expected = i.value // ss2.to_numpy()
+    expected = (i.value / 12 / 3) // ss2.to_numpy()
     assert (test == expected).all()
-    assert test.name == 'length'
-    assert test.units == i.units
+    assert test.name == ss2.name
+    assert test.units == 'dimensionless'
 
     test = ss4 // y
     expected = ss4.to_numpy() // (y.value * 12 * 3)
@@ -906,16 +906,16 @@ def test_series_legacy():
     assert test.units == 'dimensionless'
 
     test = y // ss4
-    expected = y.value // ss4.to_numpy()
+    expected = (y.value * 12 * 3) // ss4.to_numpy()
     assert (test == expected).all()
-    assert test.name == 'length'
-    assert test.units == y.units
+    assert test.name == ss4.name
+    assert test.units == 'dimensionless'
 
     test = f // ss4
-    expected = f.values // ss4.to_numpy()
+    expected = (f.values * 12) // ss4.to_numpy()
     assert (test == expected).all()
-    assert test.name == 'length'
-    assert test.units == f.units
+    assert test.name == ss4.name
+    assert test.units == 'dimensionless'
 
     test = ss4 // f
     expected = ss4.to_numpy() // (f.values * 12)
@@ -924,10 +924,10 @@ def test_series_legacy():
     assert test.units == 'dimensionless'
 
     test = m // ss3
-    expected = m.values // ss3.to_numpy()
-    assert (test - expected < 1e-6).all()
-    assert test.name == 'length'
-    assert test.units == m.units
+    expected = (m.values / 0.3048) // ss3.to_numpy()
+    assert ((test.as_pandas() - expected).abs() < 1e-6).all()
+    assert test.name == ss3.name
+    assert test.units == 'dimensionless'
 
     test = ss3 // m
     expected = ss3.to_numpy() // (m.values / 0.3048)
@@ -943,8 +943,8 @@ def test_series_legacy():
     test = t // ss3
     expected = t.values // ss3.to_numpy()
     assert (test - expected < 1e-6).all()
-    assert test.name == 'time'
-    assert test.units == t.units
+    assert test.name == ss3.name
+    assert test.units == t.units + '/' + ss3.units
 
     ## mod
     ### mod SimSeries
@@ -1088,12 +1088,14 @@ def test_series_legacy():
     assert test.units == ss4.units
 
     test = y % ss4
-    assert (test == y.value % ss4.to_numpy()).all()
+    expected = ((y.value * 12 * 3) % ss4.to_numpy()) / 12 / 3
+    assert ((test.as_pandas() - expected).abs() < 1e-6).all()
     assert test.name == y.name
     assert test.units == y.units
 
     test = f % ss4
-    assert (test == f.values % ss4.to_numpy()).all()
+    expected = ((f.values * 12) % ss4.to_numpy()) / 12
+    assert ((test.as_pandas() - expected).abs() < 1e-6).all()
     assert test.name == f.name
     assert test.units == f.units
 
@@ -1103,7 +1105,7 @@ def test_series_legacy():
     assert test.units == ss4.units
 
     test = m % ss3
-    expected = (m.values % ss3.to_numpy())
+    expected = ((m.values / 0.3048) % ss3.to_numpy()) * 0.3048
     assert (np.round(np.array(test), 4) == np.round(expected, 4)).all()
     assert test.name == m.name
     assert test.units == m.units

@@ -9,6 +9,8 @@ __version__ = '0.81.1'
 __release__ = 20260503
 __all__ = ['zeros']
 
+import re
+
 from .helpers import clean_axis as _clean_axis
 
 
@@ -42,7 +44,8 @@ def zeros(series_or_frame, axis=None, value=0):
     return (series_or_frame == value).sum(axis=axis) == limit
 
 
-def key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operation, pandas_aggregation, caller=None, conditions=''):
+def key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operation, pandas_aggregation, caller=None, conditions='',
+                  quoted=False):
     """Internal helper converting a filter key to a string expression.
 
     This function is used by the filtering machinery in SimDataFrame to parse
@@ -67,6 +70,9 @@ def key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operatio
         The calling instance, used for column lookup.
     conditions : str, optional
         The original conditions string, used in error messages.
+    quoted : bool, optional
+        True if the key was between quotes: after a comparison it is a text,
+        unless it is the name of a column.
 
     Returns
     -------
@@ -113,6 +119,11 @@ def key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operatio
         elif caller is not None and hasattr(caller, 'columns') and key in caller.columns:
             filter_str = filter_str.rstrip()
             filter_str += " self.as_pandas()[" + repr(key) + "]"
+        # key is a value, not a name
+        elif re.fullmatch(r'(\d+\.?\d*|\.\d+)(e\d+)?', key.strip(), re.IGNORECASE):
+            filter_str += ' ' + key
+        elif quoted and filter_str.rstrip()[-1:] in ('=', '<', '>'):
+            filter_str += ' ' + repr(key)
         # key might be a wellname, attribute or a pattern
         elif caller is not None and hasattr(caller, 'find_keys') and len(caller.find_keys(key)) == 1:
             filter_str = filter_str.rstrip()

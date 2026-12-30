@@ -34,7 +34,8 @@ def write_json(sdf, path_or_buf=None, **kwargs):
             "data": { ... },
             "units": { ... },
             "index_units": "...",
-            "index": {"name": "...", "type": "...", "values": [...]}
+            "index": {"name": "...", "type": "...", "values": [...]},
+            "orient": "..."
         }
 
     Files produced by this function are automatically detected by
@@ -101,6 +102,7 @@ def write_json(sdf, path_or_buf=None, **kwargs):
     }
     if not isinstance(data_obj.index, pd.MultiIndex):
         payload['index'] = _index_to_json(data_obj.index)
+        payload['orient'] = kwargs.get('orient') or ('index' if isinstance(data_obj, pd.Series) else 'columns')
 
     if path_or_buf is not None:
         with open(path_or_buf, 'w') as f:

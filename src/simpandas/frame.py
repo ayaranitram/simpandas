@@ -21,7 +21,7 @@ import matplotlib.pyplot as plt
 from packaging.version import Version
 from pandas import __version__ as _pandas_version
 
-from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unit_division as _unit_division, unitless_names as _unitless_names, number, Unit, units, is_Unit
+from .common.lazy_unyts import convertible as _convertible, convert_for_SimPandas as _converter, unitless_names as _unitless_names, number, Unit, units, is_Unit
 
 from .basics import SimBasics
 from .common.slope import slope as _slope
@@ -31,7 +31,9 @@ from .index import SimIndex
 from .series import SimSeries
 from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
-from .common.unit_operations import compatible as _compatible, is_unitless as _is_unitless, power_units as _power_units, set_method_units as _set_method_units
+from .common.unit_operations import compatible as _compatible, is_ratio as _is_ratio, is_unitless as _is_unitless, \
+    power_units as _power_units, set_method_units as _set_method_units, unit_value as _unit_value, ratio_units as _ratio_units, \
+    is_percent as _is_percent, by_hundred as _by_hundred
 
 logging.basicConfig(level=logging.INFO)
 
@@ -467,8 +469,6 @@ class SimDataFrame(SimBasics, DataFrame):
                 self.index_units_ = data.index_units.copy() if type(data.index_units) is dict else data.index_units
         else:  # override index.units with index_units
             self.index_units = index_units
-            if self.index.name in self._units_:
-                self._units_[self.index.name] = index_units
 
         # change Index to SimIndex (skip if already a SimIndex to avoid unnecessary object creation)
         if not isinstance(self.index, SimIndex):
@@ -550,7 +550,7 @@ class SimDataFrame(SimBasics, DataFrame):
 
     def eval(self, expr, *args, **kwargs):
         """Evaluate a string describing operations on DataFrame columns, preserving units."""
-        return self._rewrap(self.as_dataframe().eval(expr, *args, **kwargs))
+        return self._rewrap(self.as_dataframe().eval(expr, *args, **kwargs), axis=1)
 
     def iterrows(self):
         """Iterate over DataFrame rows as (index, SimSeries) pairs."""
@@ -639,6 +639,10 @@ class SimDataFrame(SimBasics, DataFrame):
         if isinstance(key, Series) or type(key) is ndarray:
             if str(key.dtype) == 'bool':
                 return SimDataFrame(data=self._get_by_filter(key), **self.params_)
+
+        # if key is a flag for each item, keep only the items selected
+        if isinstance(key, DataFrame):
+            return self._rewrap(self.as_pandas()[key.as_pandas() if isinstance(key, SimDataFrame) else key])
 
         # if key is Index or MultiIndex return selected rows or columns
         if isinstance(key, Index):
@@ -957,12 +961,22 @@ class SimDataFrame(SimBasics, DataFrame):
         by a boolean mask. The columns that already exist keep their units.
         """
         columns = [key] if type(key) is str else list(key) if not isinstance(key, (slice, DataFrame)) else []
+        if isinstance(key, ndarray) and key.ndim == 2:
+            key, columns = DataFrame(key, index=self.index, columns=self.columns), []
         rows = isinstance(key, (slice, DataFrame)) or (
             len(columns) > 0 and all(isinstance(each, (bool, bool_)) for each in columns))
         if rows and (is_Unit(value) or isinstance(value, (SimSeries, SimDataFrame))):
             # the assigned values must be in the units of each column
             data = self.as_pandas().copy()
+            if isinstance(key, DataFrame):
+                key = key.as_pandas() if isinstance(key, SimDataFrame) else key
+                if not key.columns.equals(data.columns):
+                    key = key.reindex(columns=data.columns, fill_value=False)
+                if not key.index.equals(data.index):
+                    key = key.reindex(index=data.index, fill_value=False)
             for i, unit in enumerate(self._units_list()):
+                if isinstance(key, DataFrame) and not key.iloc[:, i].any():
+                    continue  # nothing to assign in this column
                 new = value
                 if isinstance(value, SimDataFrame):
                     if data.columns[i] not in value.columns:
@@ -973,7 +987,10 @@ class SimDataFrame(SimBasics, DataFrame):
                         raise ValueError(f"not possible to convert {new.units} to {unit}, the units of the column "
                                          f"'{data.columns[i]}'")
                     new = new.to(unit)
-                new = new.as_pandas() if isinstance(new, SimSeries) else new.value
+                if isinstance(new, SimSeries):
+                    new = new.as_pandas()
+                else:
+                    new = new.value if _is_unitless(unit) else _unit_value(new, new.units)
                 column = data.iloc[:, i].copy()
                 column[key.iloc[:, i] if isinstance(key, DataFrame) else key] = new
                 data.isetitem(i, column)
@@ -1091,10 +1108,12 @@ class SimDataFrame(SimBasics, DataFrame):
 
         # other is a plain number
         elif isinstance(other, _Number) and not isinstance(other, bool):
-            result = op_method(self.as_pandas(), other)
+            is_power = operation in ['**', '^'] and not isinstance(other, complex)
+            result = self._scale_percent(op_method(self._scale_percent(self.as_pandas(), -1), other), 1) if is_power \
+                else op_method(self.as_pandas(), other)
             if operation in _comparisons:
                 params_['units'] = [None] * len(self.columns)
-            elif operation in ['**', '^'] and not isinstance(other, complex):
+            elif is_power:
                 params_['units'] = [_power_units(unit, other) for unit in self._units_list()]
             else:
                 params_['units'] = self._units_list()
@@ -1112,11 +1131,13 @@ class SimDataFrame(SimBasics, DataFrame):
             def _operand(item, value):
                 """One item of ``other`` as a number, or as a Unit if it has units"""
                 unit = other_units.get(item) if isinstance(other_units, dict) else other_units
-                return value if _is_unitless(unit) else units(value, unit)
+                if _is_unitless(unit):
+                    return value
+                return units(value, unit)
 
             def _operate(operand):
-                return (lambda column: column._arithmethic_operation(operand, operation=operation, level=level,
-                                                                     fill_value=fill_value),
+                # there is nothing to align with a single value: NaN remains NaN
+                return (lambda column: column._arithmethic_operation(operand, operation=operation, level=level),
                         lambda values: op_method(values.to_frame(), getattr(operand, 'value', operand)).iloc[:, 0])
 
             # the index of the SimSeries are the column names of this frame: one value per column
@@ -1267,7 +1288,10 @@ class SimDataFrame(SimBasics, DataFrame):
     def transpose(self):
         params_ = self.params_
         units_ = self._units_list()
-        row_units = getattr(self, '_row_units_', None)
+        # the stored units are not valid if the units of this frame were changed after transposing it
+        row_units, transposed_units = getattr(self, '_row_units_', (None, None))
+        if transposed_units != [None if _is_unitless(unit) else unit for unit in units_]:
+            row_units = None
         # a column of the transposed frame has units only if all its items have the same units
         if row_units is not None and len(row_units) == len(self.index):
             params_['units'] = list(row_units)
@@ -1276,7 +1300,8 @@ class SimDataFrame(SimBasics, DataFrame):
         params_['index_name'], params_['index_units'] = self.columns.name, None
         result = SimDataFrame(data=self.as_pandas().T, **params_)
         # keep the original units, to recover them when transposing back
-        object.__setattr__(result, '_row_units_', units_)
+        object.__setattr__(result, '_row_units_', (
+            units_, [None if _is_unitless(unit) else unit for unit in result._units_list()]))
         return result
 
     def convert(self, units):
@@ -1965,20 +1990,8 @@ class SimDataFrame(SimBasics, DataFrame):
         if axis == 0:
             return self._rewrap(((self.as_pandas() ** 2).mean(axis=axis, **kwargs)) ** 0.5)
         if axis == 1:
-            new_name = '.rms'
-            if len(set(self.columns)) == 1:
-                new_name = list(set(self.columns))[0] + new_name
-            elif len(set(self.rename_right(inplace=False).columns)) == 1:
-                new_name = list(set(self.rename_right(inplace=False).columns))[0] + new_name
-            elif len(set(self.rename_left(inplace=False).columns)) == 1:
-                new_name = list(set(self.rename_left(inplace=False).columns))[0] + new_name
-            data = self._class(data=(self.as_pandas() ** 2), **self.params_).mean(axis=axis, **kwargs)
-            data.rename(columns={data.columns[0]: new_name}, inplace=True)
-            data.name = new_name
-            params_ = data.params_
-            params_['name'] = new_name
-            params_['columns'] = [new_name]
-            return self._class(data=data, **params_)
+            data, unit = self._in_common_units('rms')
+            return self._row_aggregate('.rms', ((data ** 2).mean(axis=axis, **kwargs)) ** 0.5, unit)
 
     def min(self, axis=0, **kwargs):
         axis = _clean_axis(axis)
@@ -2021,31 +2034,26 @@ class SimDataFrame(SimBasics, DataFrame):
             return self._row_aggregate('.mode', data.mode(axis=axis, **kwargs), unit)
 
     def prod(self, axis=0, **kwargs):
-        from .common.lazy_unyts import unit_base_power, unitless_names
         axis = _clean_axis(axis)
         if axis == 0:
-            units_dict = self._units_as_dict()
-            new_units = {}
-            for key in units_dict:
-                if units_dict[key] is not None:
-                    unit_base, unit_power = unit_base_power(units_dict[key])
-                    if unit_base in unitless_names:
-                        new_units[key] = unit_base
-                    else:
-                        new_units[key] = unit_base + str(unit_power * len(self))
-                else:
-                    new_units[key] = None
-            raw = self.as_pandas().prod(axis=axis, **kwargs)
-            from .series import SimSeries
-            return SimSeries(data=raw, units=new_units, name=raw.name)
+            values = self._scale_percent(self.as_pandas(), -1)
+            raw = values.prod(axis=axis, **kwargs)
+            new_units = {col: _power_units(unit, count) for col, unit, count in
+                         zip(self.columns, self._units_list(), values.count())}
+            if len(raw) == len(self.columns):
+                raw = self._scale_percent(raw, 1)
+            return SimSeries(data=raw, units={col: new_units.get(col) for col in raw.index}, name=raw.name)
         if axis == 1:
             units_ = self._units_list()
             data, unit = self._in_common_units('prod', warn_if_not_possible=False)
-            if unit is not None:
-                unit = _power_units(unit, len(units_))
-            elif not all(_is_unitless(u) for u in units_):
-                unit = '*'.join(u for u in units_ if not _is_unitless(u))
-            return self._row_aggregate('.prod', data.prod(axis=axis, **kwargs), unit)
+            if unit is None:  # not converted
+                data = self._scale_percent(data, -1)
+                if not all(_is_unitless(u) for u in units_):
+                    unit = '*'.join(u for u in units_ if not _is_unitless(u) and not _is_ratio(u)) or None
+                return self._row_aggregate('.prod', data.prod(axis=axis, **kwargs), unit)
+            percent = int(_is_percent(unit))
+            return self._row_aggregate('.prod', _by_hundred(_by_hundred(data, -percent).prod(axis=axis, **kwargs), percent),
+                                       _power_units(unit, len(units_)))
 
     def quantile(self, q=0.5, axis=0, **kwargs):
         axis = _clean_axis(axis)
@@ -2084,6 +2092,8 @@ class SimDataFrame(SimBasics, DataFrame):
         axis = _clean_axis(axis)
         if axis == 0:
             raw = self.as_pandas().var(axis=axis, **kwargs)
+            if len(raw) == len(self.columns):
+                raw = self._scale_percent(raw, -1)
             units_ = {col: _power_units(unit, 2) for col, unit in zip(self.columns, self._units_list())}
             units_ = {col: units_.get(col) for col in raw.index}
             if len(set(units_.values())) == 1:
@@ -2091,7 +2101,8 @@ class SimDataFrame(SimBasics, DataFrame):
             return SimSeries(data=raw, units=units_, name=raw.name)
         if axis == 1:
             data, unit = self._in_common_units('var')
-            return self._row_aggregate('.var', data.var(axis=axis, **kwargs), _power_units(unit, 2))
+            return self._row_aggregate('.var', _by_hundred(data.var(axis=axis, **kwargs), -int(_is_percent(unit))),
+                                       _power_units(unit, 2))
 
     def _in_common_units(self, operation, warn_if_not_possible=True):
         """
@@ -2864,7 +2875,8 @@ class SimDataFrame(SimBasics, DataFrame):
                 if f > i + 1:
                     key = conditions[i + 1:f]
                     last.append('key')
-                    filter_str, key, pandas_agg = key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operation, pandas_aggregation, caller=self, conditions=conditions)
+                    filter_str, key, pandas_agg = key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operation, pandas_aggregation, caller=self, conditions=conditions,
+                                                                quoted=conditions[i] != '[')
                     i = f + 1
                     continue
 
@@ -2916,7 +2928,7 @@ class SimDataFrame(SimBasics, DataFrame):
                 continue
 
             # catch names patterns, like WOPR* or *:P1, the '*' is not a product in them
-            if conditions[i] == '*' and key not in self.columns:
+            if conditions[i] == '*' and key not in self.columns and (key != '' or last[-1] not in ['key', ')']):
                 f = i + 1
                 while conditions[f] not in ' =<>!()&|~+-/%^"\'':
                     f += 1
@@ -2937,7 +2949,7 @@ class SimDataFrame(SimBasics, DataFrame):
                     f += 1
                 oper = conditions[i:f]
                 oper = oper.replace('^', '**')
-                if key == '' and last[-1] not in ['key']:
+                if key == '' and last[-1] not in ['key', ')']:
                     key = 'self.as_pandas().index'
                 filter_str, key, pandas_agg = key_to_string(filter_str, key, pandas_agg, special_operation, numpy_operation, pandas_aggregation, caller=self, conditions=conditions)
                 filter_str = filter_str.rstrip()
@@ -3144,29 +3156,32 @@ class SimDataFrame(SimBasics, DataFrame):
             return self.transpose().slope(x=x, y=y, axis=0, window=window, slope=slope, intercept=intercept).transpose()
 
         params_ = self.params_
-        if x is not None and y is not None:
-            if x in self.columns and y in self.columns:
-                x_units = str(self.get_units(x))
-            elif x in self.columns and y not in self.columns:
-                x_units = str(self.index_units)
-        else:
-            x_units = str(self.index_units)
-        slope_df = _slope(df=self, x=x, y=y, window=window, slope=slope, intercept=intercept)
-        if slope and intercept:  # the coefficients as provided by numpy.polyfit
-            return slope_df
-
         # the columns used as Y
         own_units = dict(zip(self.columns, self._units_list()))
+        if x is not None and hashable(x) and x in self.columns:
+            x_units = 'days' if 'datetime' in str(self.as_pandas()[x].dtype) else own_units[x]
+        else:
+            x_units = 'days' if isinstance(self.index, DatetimeIndex) else self.index_units
         y_columns = [col for col in self.columns if not (hashable(x) and x is not None and col == x)]
         if y is not None and hashable(y) and y in self.columns:
             y_columns = [y]
+        frame = self
+        if slope and not intercept and not _is_unitless(x_units):
+            # the slope of a length against another length has no units only if both are in the same units
+            to_x_units = {col: x_units for col in y_columns if own_units[col] != x_units and
+                          not _is_unitless(own_units[col]) and _compatible(own_units[col], x_units)}
+            if to_x_units:
+                frame = self.to(to_x_units)
+                own_units.update(to_x_units)
+        slope_df = _slope(df=frame, x=x, y=y, window=window, slope=slope, intercept=intercept)
+        if slope and intercept:  # the coefficients as provided by numpy.polyfit
+            return slope_df
+
         name = 'slope_of_' if slope else 'intercept_of_'
         new_units = {}
         for col in y_columns:
-            unit = 'dimensionless' if _is_unitless(own_units[col]) else own_units[col]
-            if slope and x_units not in ('None', ''):
-                unit = _unit_division(unit, x_units) if not _is_unitless(x_units) else unit
-            new_units[name + str(col)] = None if _is_unitless(unit) else unit
+            unit = own_units[col]
+            new_units[name + str(col)] = _ratio_units(unit, x_units) if slope else None if _is_unitless(unit) else unit
         params_['units'] = new_units
         slope_df = asarray(slope_df)
         if slope_df.ndim < 2 and len(slope_df.ravel()) == len(new_units) != len(self):

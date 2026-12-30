@@ -57,6 +57,11 @@ def concat(objs, axis=0, join='outer', ignore_index=False, keys=None, levels=Non
                 if _is_unitless(column_units.get(col)) and not _is_unitless(unit):
                     column_units[col] = unit
 
+        if all(isinstance(ob, pd.Series) for ob in objs):
+            # they are stacked in a single column, even if their names are different
+            unit = next((unit for unit in column_units.values() if not _is_unitless(unit)), None)
+            column_units = dict.fromkeys([ob.name for ob in objs] + [None], unit)
+
     df_objs = []
     for ob in objs:
         if type(ob) in (SimSeries, SimDataFrame):

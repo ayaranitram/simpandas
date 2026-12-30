@@ -68,7 +68,15 @@ def read_json(path_or_buf,
                 raw = None
 
     if isinstance(raw, dict) and 'data' in raw and 'units' in raw:
-        df = pd.DataFrame(raw['data'])
+        data, orient = raw['data'], raw.get('orient', 'columns')
+        if orient == 'split':
+            df = pd.DataFrame(**data)
+        elif orient == 'table':
+            df = pd.DataFrame(data['data']).drop(columns=data['schema'].get('primaryKey', []))
+        elif orient == 'index' and all(isinstance(row, dict) for row in data.values()):
+            df = pd.DataFrame.from_dict(data, orient='index')
+        else:
+            df = pd.DataFrame(data)
         index = raw.get('index', None)
         if isinstance(index, dict) and len(index.get('values', ())) == len(df):
             values = index['values']
