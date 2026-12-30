@@ -26,7 +26,7 @@ from .common.math import znorm as _znorm, minmaxnorm as _minmaxnorm, jitter as _
 from .common.renamer import right as _right, left as _left, common_rename as _common_rename
 from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
-from .common.unit_operations import is_ratio as _is_ratio, is_unitless as _is_unitless, \
+from .common.unit_operations import other_quantity as _other_quantity, is_ratio as _is_ratio, is_unitless as _is_unitless, \
     set_method_units as _set_method_units, compatible as _compatible, is_percent as _is_percent, by_hundred as _by_hundred, \
     unit_value as _unit_value, ratio_units as _ratio_units
 
@@ -1064,6 +1064,30 @@ class SimBasics(object, metaclass=SimType):
         """Implement self - other."""
         return self._arithmethic_operation(other, operation='-', fill_value=self._alignment_fill(other, True))
 
+    def _is_another_quantity(self, other) -> bool:
+        """
+        Return True if ``other``, a SimSeries or a Unit, can't be added to anything
+        here with units. The columns without units don't decide it.
+        """
+        own_units = [unit for unit in (self._units_list() if self._is_frame() else [self.units])
+                     if not _is_unitless(unit)]
+        return len(own_units) > 0 and all(_other_quantity(unit, other.units) for unit in own_units)
+
+    def _gets_new_column(self, other) -> bool:
+        """Return True if the sum with ``other`` has more columns than this object, that can't be updated in place."""
+        if not isinstance(other, SimBasics):
+            return False
+        return isinstance(other, DataFrame) and not self._is_frame() or \
+            isinstance(other, Series) and self._is_another_quantity(other)
+
+    def __iadd__(self, other):
+        """Implement self += other."""
+        return self + other if self._gets_new_column(other) else super().__iadd__(other)
+
+    def __isub__(self, other):
+        """Implement self -= other."""
+        return self - other if self._gets_new_column(other) else super().__isub__(other)
+
     def __mul__(self, other):
         """Implement self * other."""
         return self._arithmethic_operation(other, operation='*', fill_value=self._alignment_fill(other, 1))
@@ -1172,7 +1196,8 @@ class SimBasics(object, metaclass=SimType):
         """
         if is_Unit(other):
             if self._is_frame():
-                return self._by_column(lambda column: column.__radd__(other), lambda values: other.value + values)
+                return self._add_to_columns(other, lambda column: column.__radd__(other),
+                                            lambda values: other.value + values)
             if type(self.units) is dict:
                 return self._by_item(lambda item: item.__radd__(other))
             if _compatible(self.units, other.units) or _is_unitless(self.units):
@@ -1188,7 +1213,8 @@ class SimBasics(object, metaclass=SimType):
         """
         if is_Unit(other):
             if self._is_frame():
-                return self._by_column(lambda column: column.__rsub__(other), lambda values: other.value - values)
+                return self._add_to_columns(other, lambda column: column.__rsub__(other),
+                                            lambda values: other.value - values, kept=lambda column: -column)
             if type(self.units) is dict:
                 return self._by_item(lambda item: item.__rsub__(other))
             if _compatible(self.units, other.units) or _is_unitless(self.units):

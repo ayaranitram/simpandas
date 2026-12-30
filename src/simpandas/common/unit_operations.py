@@ -10,7 +10,8 @@ result carries.
 __version__ = '0.1.0'
 __release__ = 20261229
 __all__ = ['is_unitless', 'is_ratio', 'is_percent', 'by_hundred', 'unit_value', 'compatible', 'power_units',
-           'units_operation', 'operand_units', 'operate_ratios', 'ratio_units', 'set_method_units', 'one_column']
+           'units_operation', 'operand_units', 'operate_ratios', 'ratio_units', 'set_method_units', 'one_column',
+           'other_quantity']
 
 import re
 from functools import lru_cache
@@ -161,6 +162,13 @@ def set_method_units(result, method):
     else:
         object.__setattr__(result, '_units_', convert(result.units))
     return result
+
+
+def other_quantity(unit, other_unit) -> bool:
+    """Return True if the values in both units can't be added. A value without units can be added to any other."""
+    if type(unit) is not str or type(other_unit) is not str or is_unitless(unit) or is_unitless(other_unit):
+        return False
+    return unit != other_unit and not compatible(unit, other_unit) and not compatible(other_unit, unit)
 
 
 def one_column(result):

@@ -33,7 +33,8 @@ from .common.helpers import clean_axis as _clean_axis, hashable
 from .common.units import ColumnUnits
 from .common.unit_operations import compatible as _compatible, is_ratio as _is_ratio, is_unitless as _is_unitless, \
     power_units as _power_units, set_method_units as _set_method_units, unit_value as _unit_value, ratio_units as _ratio_units, \
-    is_percent as _is_percent, by_hundred as _by_hundred, one_column as _one_column
+    is_percent as _is_percent, by_hundred as _by_hundred, one_column as _one_column, \
+    other_quantity as _other_quantity
 
 logging.basicConfig(level=logging.INFO)
 
@@ -1028,6 +1029,7 @@ class SimDataFrame(SimBasics, DataFrame):
         intersection_character = operation if intersection_character is None else intersection_character
         op_method = valid_operations[operation][0]
         op_label = valid_operations[operation][1]
+        requested_fill = None if fill_value is True else fill_value
         fill_value = valid_operations[operation][2] if fill_value is True else fill_value
 
         # ensure self.index is SimIndex
@@ -1146,7 +1148,12 @@ class SimDataFrame(SimBasics, DataFrame):
                 operands = {item: _operand(item, value) for item, value in other.as_pandas().items()}
                 return self._by_column(*zip(*[_operate(operands.get(col, float('nan'))) for col in self.columns]),
                                        operation=operation)
+            # another quantity is not added to any column, it is a new one
+            elif operation in ['+', '-'] and self._is_another_quantity(other):
+                return self._append_column(other, operation, level=level, fill_value=requested_fill)
             # a single value for the whole frame
+            elif len(other) == 1 and operation in ['+', '-']:
+                return self._add_to_columns(other, *_operate(_operand(other.index[0], other.as_pandas().iloc[0])))
             elif len(other) == 1:
                 return self._by_column(*_operate(_operand(other.index[0], other.as_pandas().iloc[0])),
                                        operation=operation)
@@ -1156,14 +1163,24 @@ class SimDataFrame(SimBasics, DataFrame):
                     result = column._arithmethic_operation(other, operation=operation, level=level,
                                                            fill_value=fill_value)
                     return result
+
+                def _aligned(column):
+                    """The same column, with the rows of ``other`` too"""
+                    values = column.as_pandas().align(self._same_index_units(other).as_pandas(), level=level)[0]
+                    return SimSeries(values if requested_fill is None else values.fillna(requested_fill),
+                                     units=column.units)
+                if operation in ['+', '-']:
+                    return self._add_to_columns(other, _by_rows, kept=_aligned)
                 return self._by_column(_by_rows, operation=operation)
 
         # other is an instance of unyts Unit
         elif is_Unit(other):
-            return self._by_column(lambda column: column._arithmethic_operation(other, operation=operation,
-                                                                                fill_value=fill_value),
-                                   lambda values: op_method(values.to_frame(), other.value).iloc[:, 0],
-                                   operation=operation)
+            functions = (lambda column: column._arithmethic_operation(other, operation=operation,
+                                                                      fill_value=fill_value),
+                         lambda values: op_method(values.to_frame(), other.value).iloc[:, 0])
+            if operation in ['+', '-']:
+                return self._add_to_columns(other, *functions)
+            return self._by_column(*functions, operation=operation)
 
         # fallback: let pandas handle it, preserve units and metadata
         else:
@@ -1171,6 +1188,45 @@ class SimDataFrame(SimBasics, DataFrame):
             if isinstance(result, DataFrame):
                 return SimDataFrame(data=result, **params_)
             return result
+
+    def _add_to_columns(self, other, with_units, without_units=None, kept=lambda column: column):
+        """
+        Add ``other``, a SimSeries or a Unit, to the columns of the same quantity,
+        like ``unyts`` does with a tuple: ``(4_m, 1_kg) + 4_m`` is ``(8_m, 1_kg)``.
+
+        ``with_units`` and ``without_units`` are the functions for ``_by_column``,
+        and ``kept`` is applied to the columns that are a different quantity. If
+        none is the same quantity ``with_units`` is used, that raises.
+        """
+        if not self._is_another_quantity(other):
+            with_units = [kept if _other_quantity(unit, other.units) else with_units for unit in self._units_list()]
+        return self._by_column(with_units, without_units)
+
+    def _same_index_units(self, other):
+        """Return ``other`` with its index in the units of the index of this frame, if they can be converted."""
+        if self.index_units == other.index_units or _is_unitless(self.index_units) or \
+                _is_unitless(other.index_units) or not _convertible(other.index_units, self.index_units):
+            return other
+        return other.index_to(self.index_units)
+
+    def _append_column(self, other, operation, level=None, fill_value=None):
+        """
+        Return this frame with the SimSeries ``other`` as the last column, with
+        its sign changed in a subtraction: ``(4_m, 1_kg) + 3_s`` is ``(4_m, 1_kg, 3_s)``.
+        """
+        data, values = self.as_pandas().align(self._same_index_units(other).as_pandas(), axis=0, level=level)
+        if fill_value is not None:
+            data, values = data.fillna(fill_value), values.fillna(fill_value)
+        name = other.units if other.name is None else other.name
+        new_name, i = name, len(self.columns)
+        while new_name in self.columns:
+            i += 1
+            new_name = f'{name}_{i}'
+        data = data.copy()
+        data[new_name] = -values if operation == '-' else values
+        params_ = self.params_
+        params_.update(units=self._units_list() + [other.units], reverse=False)
+        return SimDataFrame(data=data, **params_)
 
     def _units_list(self):
         """Return the units of the columns by position, safe for repeated column names."""

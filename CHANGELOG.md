@@ -11,7 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `reciprocal()` for `SimSeries` and `SimDataFrame`, the same as `1 / x` and `inv()`, to have the same method as the units of `unyts`.
 
 ### Changed
-- The sum of two `SimSeries` with units that are not compatible is a `SimDataFrame` with both as columns: `m + kg` has a column in `m` and other in `kg`, as `4_m + 1_kg` is `(4_m, 1_kg)` in `unyts`. In a subtraction the second column changes its sign. The values were added, with the units `m+kg`. In a `SimDataFrame` that sum raises `NotImplementedError`.
+- The sum of two `SimSeries` with units that are not compatible is a `SimDataFrame` with both as columns: `m + kg` has a column in `m` and other in `kg`, as `4_m + 1_kg` is `(4_m, 1_kg)` in `unyts`. In a subtraction the second column changes its sign. The values were added, with the units `m+kg`.
+- A `SimSeries` or a `unyts` value is added only to the columns of a `SimDataFrame` with compatible units, and the others don't change, as `(4_m, 1_kg) + 4_m` is `(8_m, 1_kg)` in `unyts`. If there isn't any, the `SimSeries` is a new column, and the `unyts` value raises `NotImplementedError`. Columns without units take the value too, if other column is compatible or none has units.
+- The sum of two `SimDataFrame` raises `NotImplementedError` if a column with the same name is not compatible.
 - **Percentages are fractions in products, divisions and powers**: `4 m * 50%` is `2 m`, it was `200 m`, and `(50%) ** 2` is `25%`. It was already so when multiplying by `units(50, '%')`. Sums, comparisons, and products by a plain number (`50% * 2` is `100%`) are not affected. `prod`, `cumprod` and `var` follow the same rule.
 - `cumprod` has no units, because each row would have a different power of the original ones.
 - `write_schedule` raises an error for a history that `WCONHIST` can't represent (only liquid, reservoir volume or THP). The rates were lost without any message.

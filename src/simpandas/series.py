@@ -646,6 +646,10 @@ class SimSeries(SimBasics, Series):
         if not hasattr(self.index, 'units'):
             self.index = SimIndex(self.index, units=self.index_units)
 
+        # the frame takes care of the units of its columns
+        if isinstance(other, DataFrame) and isinstance(other, SimBasics) and operation in ['+', '-']:
+            return other.__radd__(self) if operation == '+' else other.__rsub__(self)
+
         # both SimSeries
         if isinstance(other, SimSeries):
             if self.index.name is not None and other.index.name is not None and self.index.name != other.index.name:
@@ -776,6 +780,7 @@ class SimSeries(SimBasics, Series):
 
         In a subtraction the values of ``other`` change their sign. The labels
         of the index missing in one of them are NaN, unless ``fill_value`` is given.
+        The name of a SimSeries without name is its unit.
         """
         from .frame import SimDataFrame
         left, right = self.as_pandas().align(other.as_pandas(), level=level)
@@ -785,7 +790,7 @@ class SimSeries(SimBasics, Series):
         params_ = self.params_
         if self._reverse_:
             columns = columns[::-1]
-        names = [i if name is None else name for i, (name, _, _) in enumerate(columns)]
+        names = [unit if name is None else name for name, _, unit in columns]
         if names[0] == names[1]:  # same suffixes as merge
             names = [f'{names[0]}_x', f'{names[1]}_y']
         data = DataFrame({i: values for i, (_, values, _) in enumerate(columns)})

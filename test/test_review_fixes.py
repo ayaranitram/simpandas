@@ -507,7 +507,7 @@ class TestSumOfDifferentQuantities:
 
     def test_names(self, length, mass):
         assert list((length + mass.rename('L')).columns) == ['L_x', 'L_y']
-        assert list((SimSeries([1.], units='m') + SimSeries([1.], units='kg')).columns) == [0, 1]
+        assert list((SimSeries([1.], units='m') + SimSeries([1.], units='kg')).columns) == ['m', 'kg']
 
     @needs_new_unyts  # 1.0.1 converts a ratio to the swapped one
     def test_swapped_ratios(self):
@@ -529,12 +529,60 @@ class TestSumOfDifferentQuantities:
 
     def test_one_column_can_not_be_two(self, length, mass, lengths):
         with pytest.raises(NotImplementedError, match='m and kg'):
-            lengths + mass
-        with pytest.raises(NotImplementedError, match='m and kg'):
             lengths - frame({'A': [1., 2.]}, {'A': 'kg'})
         by_item = SimSeries([1., 2.], index=['a', 'b'], units={'a': 'm', 'b': 'kg'})
         with pytest.raises(NotImplementedError, match='m and kg'):
             by_item + SimSeries([1., 2.], index=['a', 'b'], units='kg')
+
+    def test_more_than_two(self, length, mass):
+        time = SimSeries([7., 8.], units='s', name='T', index_units='days')
+        in_cm = SimSeries([100., 200.], units='cm', name='C', index_units='days')
+        self.check_frame(length + mass + length, [[8., 1.], [10., 2.]], {'L': 'm', 'W': 'kg'})
+        self.check_frame(length + mass + in_cm, [[5., 1.], [7., 2.]], {'L': 'm', 'W': 'kg'})
+        self.check_frame(length + mass - length, [[0., 1.], [0., 2.]], {'L': 'm', 'W': 'kg'})
+        expected = {'L': 'm', 'W': 'kg', 'T': 's'}
+        self.check_frame(sum([length, mass, length, time]), [[8., 1., 7.], [10., 2., 8.]], expected)
+        self.check_frame(length + mass - time, [[4., 1., -7.], [5., 2., -8.]], expected)
+
+    def test_frame_as_second_operand(self, length, mass):
+        self.check_frame(length + (length + mass), [[8., 1.], [10., 2.]], {'L': 'm', 'W': 'kg'})
+        self.check_frame(length - (length + mass), [[0., -1.], [0., -2.]], {'L': 'm', 'W': 'kg'})
+
+    def test_with_a_unit(self, length, mass):
+        both, names = length + mass, {'L': 'm', 'W': 'kg'}
+        self.check_frame(both + units(4, 'm'), [[8., 1.], [9., 2.]], names)
+        self.check_frame(units(4, 'm') + both, [[8., 1.], [9., 2.]], names)
+        self.check_frame(both - units(4, 'm'), [[0., 1.], [1., 2.]], names)
+        self.check_frame(units(4, 'm') - both, [[0., -1.], [-1., -2.]], names)
+        with pytest.raises(NotImplementedError):
+            both + units(1, 's')
+
+    def test_a_single_row(self):
+        length, mass = SimSeries([4.], units='m', name='L'), SimSeries([1.], units='kg', name='W')
+        self.check_frame(length + mass + length, [[8., 1.]], {'L': 'm', 'W': 'kg'}, None)
+
+    def test_rows_of_the_third(self, length, mass):
+        hours = SimSeries([7., 8.], units='m', name='H', index=[24., 48.], index_units='hours')
+        result = length + mass + hours
+        assert list(result.index) == [0, 1, 2]
+        assert np.array_equal(values_of(result), [[4., 1.], [12., 2.], [8., np.nan]], equal_nan=True)
+        assert values_of((length + mass).add(hours, fill_value=0)) == [[4., 1.], [12., 2.], [8., 0.]]
+
+    def test_column_without_units(self, mass):
+        df = frame({'L': [4., 5.], 'N': [1., 2.]}, {'L': 'm'}, index_units='days')
+        self.check_frame(df + mass, [[4., 1., 1.], [5., 2., 2.]], {'L': 'm', 'N': None, 'W': 'kg'})
+
+    def test_repeated_name(self, length, mass):
+        time = SimSeries([7., 8.], units='s', name='W', index_units='days')
+        assert units_of(length + mass + time) == {'L': 'm', 'W': 'kg', 'W_3': 's'}
+
+    def test_in_place(self, length, mass):
+        total = length.copy()
+        total += mass
+        self.check_frame(total, [[4., 1.], [5., 2.]], {'L': 'm', 'W': 'kg'})
+        total += SimSeries([7., 8.], units='s', name='T', index_units='days')
+        total -= length
+        self.check_frame(total, [[0., 1., 7.], [0., 2., 8.]], {'L': 'm', 'W': 'kg', 'T': 's'})
 
 
 def test_cmg_ton_is_the_short_one():

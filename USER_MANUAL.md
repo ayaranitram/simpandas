@@ -288,8 +288,14 @@ length + mass   # columns L in m, and W in kg
 length - mass   # columns L in m, and W in kg with its sign changed
 ```
 
-If a column of a `SimDataFrame` is not compatible with the other operand, the
-sum raises `NotImplementedError`.
+A `SimDataFrame` follows the same rule: a `SimSeries` or a `unyts` value is added
+to the columns with compatible units, and the others don't change. If there isn't
+any, the `SimSeries` is a new column, and a `unyts` value raises `NotImplementedError`:
+
+```python
+length + mass + length          # L is 2 * length, and W does not change
+length + mass + units(1, 'ft')  # added to L only
+```
 
 Unary helpers:
 
